@@ -1077,6 +1077,24 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
     ]);
   }
 
+  private shellQuote(value: string): string {
+    const normalized = String(value ?? '').replace(/\r?\n/g, ' ').trim();
+    return `'${normalized.replace(/'/g, `'\\''`)}'`;
+  }
+
+  private async postNotification(
+    serial: string,
+    tag: string,
+    title: string,
+    text: string,
+  ): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+    const safeTag = tag.replace(/[^a-zA-Z0-9_.-]/g, '_') || 'school_mdm';
+    const safeTitle = title.trim() || 'Lời nhắc từ Giáo viên';
+    const safeText = text.trim() || ' ';
+    const shellCmd = `cmd notification post -S bigtext -t ${this.shellQuote(safeTitle)} ${this.shellQuote(safeTag)} ${this.shellQuote(safeText)}`;
+    return this.execAdb(['-s', serial, 'shell', shellCmd]);
+  }
+
   /**
    * Broadcasts a teacher notification banner onto all connected tablets
    */
@@ -1084,28 +1102,18 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
     sent: boolean;
     affectedDevices: number;
   }> {
-    const activeDevices = Array.from(this.connectedDevices.values()).filter(
-      (d) => d.status === 'device',
-    );
-    const cleanMsg = message.replace(/["`$]/g, '');
+    const activeDevices = this.getUniqueActiveDevices();
+    const cleanMsg = (message || '').trim();
 
     await Promise.all(
       activeDevices.map(async (dev) => {
         await this.execAdb(['-s', dev.serial, 'shell', 'input', 'keyevent', '224']);
-        await this.execAdb([
-          '-s',
+        await this.postNotification(
           dev.serial,
-          'shell',
-          'cmd',
-          'notification',
-          'post',
-          '-S',
-          'bigtext',
-          '-t',
-          'Lời nhắc từ Giáo viên',
           'teacher_broadcast',
+          'Lời nhắc từ Giáo viên',
           cleanMsg,
-        ]);
+        );
       }),
     );
 
@@ -1174,20 +1182,12 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
               8000,
             );
           }
-          await this.execAdb([
-            '-s',
+          await this.postNotification(
             dev.serial,
-            'shell',
-            'cmd',
-            'notification',
-            'post',
-            '-S',
-            'bigtext',
-            '-t',
-            `⏱️ Đang đếm ngược: ${cleanTitle} (${mm}:${ss})`,
             'classroom_timer',
+            `⏱️ Đang đếm ngược: ${cleanTitle} (${mm}:${ss})`,
             `Thời gian hoạt động: ${mm}:${ss}. Đồng hồ đang hiển thị song song trên màn hình.`,
-          ]);
+          );
         } else if (params.action === 'PAUSE') {
           this.timerGraceUntil = Date.now() + 3000;
           await this.execAdb(
@@ -1203,20 +1203,12 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
             ],
             5000,
           );
-          await this.execAdb([
-            '-s',
+          await this.postNotification(
             dev.serial,
-            'shell',
-            'cmd',
-            'notification',
-            'post',
-            '-S',
-            'bigtext',
-            '-t',
-            `⏸️ Tạm dừng đếm ngược: ${cleanTitle} (${mm}:${ss})`,
             'classroom_timer',
+            `⏸️ Tạm dừng đếm ngược: ${cleanTitle} (${mm}:${ss})`,
             `Giáo viên đang tạm dừng đồng hồ tại ${mm}:${ss}.`,
-          ]);
+          );
         } else if (params.action === 'RESUME') {
           this.timerGraceUntil = Date.now() + 3000;
           await this.execAdb(
@@ -1232,20 +1224,12 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
             ],
             5000,
           );
-          await this.execAdb([
-            '-s',
+          await this.postNotification(
             dev.serial,
-            'shell',
-            'cmd',
-            'notification',
-            'post',
-            '-S',
-            'bigtext',
-            '-t',
-            `▶️ Tiếp tục đếm ngược: ${cleanTitle} (${mm}:${ss})`,
             'classroom_timer',
+            `▶️ Tiếp tục đếm ngược: ${cleanTitle} (${mm}:${ss})`,
             `Đồng hồ tiếp tục đếm ngược từ ${mm}:${ss}.`,
-          ]);
+          );
         } else if (params.action === 'ADD_MINUTE') {
           this.timerGraceUntil = Date.now() + 3000;
           await this.execAdb(
@@ -1261,20 +1245,12 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
             ],
             5000,
           );
-          await this.execAdb([
-            '-s',
+          await this.postNotification(
             dev.serial,
-            'shell',
-            'cmd',
-            'notification',
-            'post',
-            '-S',
-            'bigtext',
-            '-t',
-            `➕ Đã cộng +1 phút: ${cleanTitle} (${mm}:${ss})`,
             'classroom_timer',
+            `➕ Đã cộng +1 phút: ${cleanTitle} (${mm}:${ss})`,
             `Thời gian hoạt động hiện tại: ${mm}:${ss}.`,
-          ]);
+          );
         } else if (params.action === 'CANCEL') {
           this.timerGraceUntil = Date.now() + 2500;
           await this.execAdb([
@@ -1284,35 +1260,19 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
             'pm clear com.google.android.deskclock; am force-stop com.google.android.deskclock',
           ]);
         } else if (params.action === 'UPDATE') {
-          await this.execAdb([
-            '-s',
+          await this.postNotification(
             dev.serial,
-            'shell',
-            'cmd',
-            'notification',
-            'post',
-            '-S',
-            'bigtext',
-            '-t',
+            'classroom_timer',
             `⏱️ Còn ${mm}:${ss} — ${cleanTitle}`,
-            'classroom_timer',
             `Thời gian còn lại cho hoạt động [${cleanTitle}]: ${mm}:${ss}`,
-          ]);
+          );
         } else if (params.action === 'EXPIRE') {
-          await this.execAdb([
-            '-s',
+          await this.postNotification(
             dev.serial,
-            'shell',
-            'cmd',
-            'notification',
-            'post',
-            '-S',
-            'bigtext',
-            '-t',
-            `⏰ ĐÃ HẾT GIỜ: ${cleanTitle}`,
             'classroom_timer',
+            `⏰ ĐÃ HẾT GIỜ: ${cleanTitle}`,
             `Đã hết thời gian cho hoạt động [${cleanTitle}]. Các em dừng thao tác trên máy tính bảng!`,
-          ]);
+          );
         }
       }),
     );
@@ -1373,12 +1333,12 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
             'shell',
             'echo "chrome --disable-fre --no-default-browser-check --disable-new-tab-first-run" > /data/local/tmp/chrome-command-line; chmod 777 /data/local/tmp/chrome-command-line',
           ]);
-          await this.execAdb([
-            '-s',
+          await this.postNotification(
             dev.serial,
-            'shell',
-            'cmd notification post -S bigtext -t "🔒 Đang kích hoạt Chế độ Duyệt Web An toàn" chrome_policy "Hệ thống đang khóa mở Tab mới & chỉ cho phép các trang web học tập do giáo viên chỉ định."',
-          ]);
+            'chrome_policy',
+            '🔒 Đang kích hoạt Chế độ Duyệt Web An toàn',
+            'Hệ thống đang khóa mở Tab mới & chỉ cho phép các trang web học tập do giáo viên chỉ định.',
+          );
           // Enforce immediately
           await this.enforceChromeRestrictionsOnDevice(dev.serial);
         } else {
@@ -1388,12 +1348,12 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
             'shell',
             'rm -f /data/local/tmp/chrome-command-line',
           ]);
-          await this.execAdb([
-            '-s',
+          await this.postNotification(
             dev.serial,
-            'shell',
-            'cmd notification post -S bigtext -t "🔓 Đã mở khóa duyệt web" chrome_policy "Giáo viên đã mở khóa duyệt web thông thường."',
-          ]);
+            'chrome_policy',
+            '🔓 Đã mở khóa duyệt web',
+            'Giáo viên đã mở khóa duyệt web thông thường.',
+          );
         }
       }),
     );
@@ -1461,20 +1421,12 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
           `am start -a android.intent.action.VIEW -d "${cleanUrl}" -n com.android.chrome/com.google.android.apps.chrome.Main --ez org.chromium.chrome.browser.customtabs.EXTRA_INCOGNITO false`,
         ]);
         const pageTitle = params.title || cleanUrl;
-        await this.execAdb([
-          '-s',
+        await this.postNotification(
           dev.serial,
-          'shell',
-          'cmd',
-          'notification',
-          'post',
-          '-S',
-          'bigtext',
-          '-t',
-          '📖 Bài học trực tuyến từ Giáo viên',
           'lesson_web',
+          '📖 Bài học trực tuyến từ Giáo viên',
           `Đã mở bài tập: ${pageTitle}. Đang áp dụng Chế độ Khóa Duyệt Web An Toàn.`,
-        ]);
+        );
         // Enforce CDP restrictions on the newly launched page
         setTimeout(() => {
           void this.enforceChromeRestrictionsOnDevice(dev.serial);
@@ -1509,12 +1461,12 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
           'shell',
           'rm -f /data/local/tmp/chrome-command-line',
         ]);
-        await this.execAdb([
-          '-s',
+        await this.postNotification(
           dev.serial,
-          'shell',
-          'cmd notification post -S bigtext -t "⏹️ Đã hoàn thành bài học web" lesson_web "Giáo viên đã kết thúc bài học trên web."',
-        ]);
+          'lesson_web',
+          '⏹️ Đã hoàn thành bài học web',
+          'Giáo viên đã kết thúc bài học trên web.',
+        );
       }),
     );
 
