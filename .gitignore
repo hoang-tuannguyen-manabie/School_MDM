@@ -32,6 +32,8 @@ coverage/
 .impeccable/
 *.exe
 tools/
+apps/desktop/resources/
+apps/desktop/release/
 .agent/
 .codex/
 .gemini/

@@ -14,11 +14,19 @@ import { RealtimeModule } from './realtime/realtime.module';
 import { SchoolModule } from './school/school.module';
 import { SessionsModule } from './sessions/sessions.module';
 
+const envFilePaths = [
+  process.env.SCHOOL_MDM_USER_ENV_PATH,
+  process.env.SCHOOL_MDM_BUNDLED_ENV_PATH,
+  '../../.env',
+  '../.env',
+  '.env',
+].filter((p): p is string => Boolean(p));
+
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      envFilePath: ['../../.env', '../.env', '.env'],
+      envFilePath: envFilePaths,
       validate: validateApiEnvironment,
     }),
     DatabaseModule,

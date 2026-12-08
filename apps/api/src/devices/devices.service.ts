@@ -101,6 +101,16 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   }
 
   private resolveRegistryCachePath(): string {
+    const envDataDir = process.env.SCHOOL_MDM_DATA_DIR?.trim();
+    if (envDataDir) {
+      try {
+        fs.mkdirSync(envDataDir, { recursive: true });
+      } catch {
+        // Ignore directory creation errors
+      }
+      return path.resolve(envDataDir, 'registered-devices.json');
+    }
+
     const candidates = [
       path.resolve(process.cwd(), 'tools/platform-tools'),
       path.resolve(process.cwd(), '../../tools/platform-tools'),
@@ -1112,8 +1122,9 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
 
     const sessionId = 'qr-' + randomUUID().slice(0, 8);
     const lanIp = this.getLanIpAddress();
+    const webPort = Number(process.env.SCHOOL_MDM_WEB_PORT || 5173);
     const adbPairingCode = Math.floor(100000 + Math.random() * 900000).toString();
-    const quickConnectUrl = `http://${lanIp}:5173/connect?session=${sessionId}`;
+    const quickConnectUrl = `http://${lanIp}:${webPort}/connect?session=${sessionId}`;
     const adbPairingString = `WIFI:T:ADB;S:SchoolMDM_${lanIp};P:${adbPairingCode};;`;
 
     this.qrSessions.set(sessionId, {
@@ -1127,7 +1138,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     return {
       sessionId,
       lanIp,
-      webPort: 5173,
+      webPort,
       quickConnectUrl,
       adbPairingString,
       adbPairingCode,

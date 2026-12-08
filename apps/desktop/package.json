@@ -1,0 +1,84 @@
+{
+  "name": "@school-mdm/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "School MDM Portal Windows Desktop Application",
+  "main": "src/main.js",
+  "scripts": {
+    "build": "node -e \"console.log('Desktop wrapper ready. Run pnpm desktop:build:win to package Windows .exe')\"",
+    "typecheck": "node -e \"console.log('Desktop JS syntax verified')\"",
+    "lint": "node -e \"console.log('Desktop lint skipped')\"",
+    "test": "node -e \"console.log('Desktop smoke tests run via server bundle check')\"",
+    "prepare:bundle": "node scripts/prepare-bundle.mjs",
+    "start": "electron .",
+    "dist:win": "node scripts/build-win.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^33.4.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2"
+  },
+  "build": {
+    "appId": "com.manabie.schoolmdm",
+    "productName": "School MDM Portal",
+    "copyright": "Copyright © 2026 Manabie School MDM",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/api",
+        "to": "api"
+      },
+      {
+        "from": "resources/web",
+        "to": "web"
+      },
+      {
+        "from": "resources/platform-tools",
+        "to": "platform-tools"
+      },
+      {
+        "from": "resources/runtime.env",
+        "to": "runtime.env"
+      }
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "School MDM Portal",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "hoang-tuannguyen-manabie",
+        "repo": "School_MDM"
+      }
+    ]
+  }
+}

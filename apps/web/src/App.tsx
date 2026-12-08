@@ -11,6 +11,7 @@ import {
 } from '@school-mdm/contracts';
 import { SIDEBAR_MENU_ITEMS } from './navigation/menu';
 import { OnboardingGuide } from './components/OnboardingGuide';
+import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
 import {
   Sparkles,
   HelpCircle,
@@ -1724,6 +1725,7 @@ export function App(): React.ReactElement {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <PortalLayout />
+        <DesktopUpdateBanner />
       </BrowserRouter>
     </QueryClientProvider>
   );

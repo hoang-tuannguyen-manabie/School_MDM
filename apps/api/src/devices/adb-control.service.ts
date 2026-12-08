@@ -190,8 +190,17 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
 
   constructor(@Optional() private readonly db?: DatabaseService) {
     this.adbPath = this.resolveAdbBinaryPath();
-    this.knownPortsCachePath = path.resolve(path.dirname(this.adbPath), 'adb-known-ports.json');
-    this.classroomSettingsCachePath = path.resolve(path.dirname(this.adbPath), 'classroom-settings.json');
+    const envDataDir = process.env.SCHOOL_MDM_DATA_DIR?.trim();
+    const dataDir = envDataDir || path.dirname(this.adbPath);
+    if (envDataDir) {
+      try {
+        fs.mkdirSync(dataDir, { recursive: true });
+      } catch {
+        // Ignore directory creation errors
+      }
+    }
+    this.knownPortsCachePath = path.resolve(dataDir, 'adb-known-ports.json');
+    this.classroomSettingsCachePath = path.resolve(dataDir, 'classroom-settings.json');
     this.loadKnownPortsFromDisk();
     this.loadClassroomSettings();
   }
@@ -378,6 +387,11 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
   }
 
   private resolveAdbBinaryPath(): string {
+    const envAdbPath = process.env.SCHOOL_MDM_ADB_PATH?.trim();
+    if (envAdbPath && fs.existsSync(envAdbPath)) {
+      return envAdbPath;
+    }
+
     const candidates = [
       path.resolve(process.cwd(), 'tools/platform-tools/adb.exe'),
       path.resolve(process.cwd(), '../../tools/platform-tools/adb.exe'),
