@@ -465,7 +465,7 @@ export function TeacherClassroomView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           locked: false,
-          pinCode: cleanPin || undefined,
+          pinCode: cleanPin,
           targetDeviceId: targetId,
         }),
       });
@@ -1062,6 +1062,12 @@ export function TeacherClassroomView({
                     onChange={(e) => {
                       const v = e.target.value.replace(/[^0-9]/g, '');
                       setClassroomPin(v);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSaveClassroomPin(classroomPin);
+                      }
                     }}
                     onBlur={() => handleSaveClassroomPin(classroomPin)}
                     className="w-20 px-2 py-0.5 bg-white border border-emerald-300 rounded text-center font-mono font-bold tracking-widest text-slate-800 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"

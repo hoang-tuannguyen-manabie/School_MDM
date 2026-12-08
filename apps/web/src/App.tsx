@@ -787,21 +787,22 @@ function DevicesAndSessionControlView({
   const handleConfirmDispatch = async () => {
     if (!confirmModal) return;
     const isUnlock = confirmModal.commandType === 'UNLOCK_DEVICE';
+    const cleanPin = classroomPin.trim().replace(/[^0-9]/g, '');
     try {
       await fetch(`${API_BASE_URL}/devices/classroom-lock`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           locked: !isUnlock,
-          pinCode: isUnlock ? classroomPin : undefined,
+          pinCode: isUnlock ? cleanPin : undefined,
         }),
       });
-      if (isUnlock && classroomPin && rememberPin) {
-        localStorage.setItem('classroom_unlock_pin', classroomPin);
+      if (isUnlock && cleanPin && rememberPin) {
+        localStorage.setItem('classroom_unlock_pin', cleanPin);
         void fetch(`${API_BASE_URL}/devices/classroom-pin`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pinCode: classroomPin }),
+          body: JSON.stringify({ pinCode: cleanPin }),
         });
       }
     } catch {
@@ -811,8 +812,8 @@ function DevicesAndSessionControlView({
       actionName: confirmModal.actionName,
       status: COMMAND_STATUSES.SENT,
       detail: isUnlock
-        ? classroomPin
-          ? `Lệnh Mở khóa với mã PIN [${classroomPin}] đã được phát đến toàn bộ thiết bị.`
+        ? cleanPin
+          ? `Lệnh Mở khóa với mã PIN [${cleanPin}] đã được phát đến toàn bộ thiết bị.`
           : 'Lệnh Mở khóa màn hình qua MAC Wi-Fi đã được thực thi trên thiết bị.'
         : 'Lệnh Khóa màn hình phần cứng qua MAC Wi-Fi đã được phát đến toàn bộ thiết bị.',
     });
@@ -918,12 +919,21 @@ function DevicesAndSessionControlView({
 
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              fetch(`${API_BASE_URL}/devices/classroom-pin`)
+                .then((r) => r.json())
+                .then((res) => {
+                  if (res.data?.pinCode !== undefined) {
+                    setClassroomPin(res.data.pinCode);
+                    localStorage.setItem('classroom_unlock_pin', res.data.pinCode);
+                  }
+                })
+                .catch(() => {});
               setConfirmModal({
                 actionName: 'Mở khóa màn hình qua MAC Wi-Fi',
                 commandType: 'UNLOCK_DEVICE',
-              })
-            }
+              });
+            }}
             className="px-3.5 py-2 rounded-xl text-xs font-semibold border bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700 transition flex items-center gap-1.5 shadow-sm"
           >
             <Unlock className="w-3.5 h-3.5 shrink-0" />

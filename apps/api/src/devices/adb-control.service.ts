@@ -69,6 +69,38 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
   ]);
   private readonly knownPortsCachePath: string;
   private lastKnownPortsReconnectAt = 0;
+  private readonly unlockingDevices = new Set<string>();
+
+  /**
+   * Returns deduplicated active ADB devices (one ADB serial per physical tablet, preferring :5555)
+   */
+  getUniqueActiveDevices(): AdbDeviceState[] {
+    const allActive = Array.from(this.connectedDevices.values()).filter(
+      (d) => d.status === 'device',
+    );
+    const byIp = new Map<string, AdbDeviceState>();
+    const mdnsOrUsb: AdbDeviceState[] = [];
+
+    for (const dev of allActive) {
+      if (dev.ipAddress) {
+        const existing = byIp.get(dev.ipAddress);
+        if (!existing || dev.serial.endsWith(':5555')) {
+          byIp.set(dev.ipAddress, dev);
+        }
+      } else {
+        mdnsOrUsb.push(dev);
+      }
+    }
+
+    const result = Array.from(byIp.values());
+    for (const dev of mdnsOrUsb) {
+      if (dev.serial.includes('_adb-tls-connect._tcp') && byIp.size > 0) {
+        continue;
+      }
+      result.push(dev);
+    }
+    return result;
+  }
 
   getKnownIpPorts(): Map<string, string> {
     return new Map(this.knownIpPorts);
@@ -699,17 +731,19 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
   }> {
     this.isClassroomLocked = locked;
 
+    let effectivePin = '';
     if (pinCode !== undefined && pinCode !== null) {
-      const clean = pinCode.trim().replace(/[^0-9]/g, '');
+      const clean = String(pinCode).trim().replace(/[^0-9]/g, '');
+      effectivePin = clean;
       if (clean) {
         this.classroomPinCode = clean;
         this.saveClassroomSettings();
       }
+    } else {
+      effectivePin = (this.classroomPinCode || '').trim().replace(/[^0-9]/g, '');
     }
 
-    const allActive = Array.from(this.connectedDevices.values()).filter(
-      (d) => d.status === 'device',
-    );
+    const allActive = this.getUniqueActiveDevices();
 
     let targetDevices = allActive;
     if (targetDeviceId && targetDeviceId !== 'ALL') {
@@ -724,33 +758,97 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const effectivePin = (pinCode !== undefined ? pinCode : this.classroomPinCode || '')
-      .trim()
-      .replace(/[^0-9]/g, '');
-
     await Promise.all(
       targetDevices.map(async (dev) => {
+        const deviceKey = dev.ipAddress || dev.serial;
         try {
           if (locked) {
             await this.execAdb(['-s', dev.serial, 'shell', 'cmd', 'statusbar', 'collapse']);
             await this.execAdb(['-s', dev.serial, 'shell', 'input', 'keyevent', '223']);
             dev.isScreenAwake = false;
           } else {
-            // 1. Wake screen (KEYCODE_WAKEUP)
-            await this.execAdb(['-s', dev.serial, 'shell', 'input', 'keyevent', '224']);
-            // 2. Collapse statusbar and bring up PIN bouncer (dismiss non-secure lock or show PIN keypad)
-            await this.execAdb(['-s', dev.serial, 'shell', 'cmd', 'statusbar', 'collapse']);
-            await this.execAdb(['-s', dev.serial, 'shell', 'wm', 'dismiss-keyguard']);
-            await this.execAdb(['-s', dev.serial, 'shell', 'input', 'keyevent', '82']);
-            dev.isScreenAwake = true;
-
-            // 3. If PIN is provided, automatically type PIN digits and submit ENTER
-            if (effectivePin) {
-              await new Promise((r) => setTimeout(r, 350));
-              await this.execAdb(['-s', dev.serial, 'shell', 'input', 'text', effectivePin]);
-              await this.execAdb(['-s', dev.serial, 'shell', 'input', 'keyevent', '66']);
+            if (this.unlockingDevices.has(deviceKey)) {
+              return;
+            }
+            this.unlockingDevices.add(deviceKey);
+            try {
+              // 1. Wake screen (KEYCODE_WAKEUP)
+              await this.execAdb(['-s', dev.serial, 'shell', 'input', 'keyevent', '224']);
+              dev.isScreenAwake = true;
               await new Promise((r) => setTimeout(r, 250));
+
+              // 2. Check if lockscreen is actually showing before dismissing or typing PIN
+              const policyCheck = await this.execAdb(
+                ['-s', dev.serial, 'shell', 'dumpsys', 'window', 'policy'],
+                2000,
+              );
+              const isShowingBefore = policyCheck.ok
+                ? /showing=true/i.test(policyCheck.stdout)
+                : true;
+              if (!isShowingBefore) {
+                return;
+              }
+
+              // 3. Collapse statusbar and trigger PIN bouncer / dismiss non-secure keyguard
+              await this.execAdb(['-s', dev.serial, 'shell', 'cmd', 'statusbar', 'collapse']);
               await this.execAdb(['-s', dev.serial, 'shell', 'wm', 'dismiss-keyguard']);
+
+              if (effectivePin) {
+                await new Promise((r) => setTimeout(r, 600));
+
+                // Re-check whether keyguard was already dismissed (e.g. non-secure swipe lock)
+                const policyAfterDismiss = await this.execAdb(
+                  ['-s', dev.serial, 'shell', 'dumpsys', 'window', 'policy'],
+                  2000,
+                );
+                if (policyAfterDismiss.ok && !/showing=true/i.test(policyAfterDismiss.stdout)) {
+                  return;
+                }
+
+                // 4. Clear any residual digits in the PIN field (KEYCODE_DEL = 67)
+                await this.execAdb([
+                  '-s',
+                  dev.serial,
+                  'shell',
+                  'input',
+                  'keyevent',
+                  '67',
+                  '67',
+                  '67',
+                  '67',
+                  '67',
+                  '67',
+                  '67',
+                  '67',
+                  '67',
+                  '67',
+                  '67',
+                  '67',
+                ]);
+                await new Promise((r) => setTimeout(r, 120));
+
+                // 5. Enter each digit individually via numeric keycodes (0->7 .. 9->16)
+                for (const ch of effectivePin) {
+                  const digit = Number(ch);
+                  if (Number.isInteger(digit) && digit >= 0 && digit <= 9) {
+                    await this.execAdb([
+                      '-s',
+                      dev.serial,
+                      'shell',
+                      'input',
+                      'keyevent',
+                      String(7 + digit),
+                    ]);
+                    await new Promise((r) => setTimeout(r, 65));
+                  }
+                }
+
+                // 6. Submit ENTER (KEYCODE_ENTER = 66)
+                await new Promise((r) => setTimeout(r, 150));
+                await this.execAdb(['-s', dev.serial, 'shell', 'input', 'keyevent', '66']);
+              }
+            } finally {
+              this.unlockingDevices.delete(deviceKey);
             }
           }
         } catch {

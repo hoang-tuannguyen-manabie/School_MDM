@@ -725,6 +725,21 @@ export function AdminSessionsView(): React.ReactElement {
   const [appPage, setAppPage] = useState(1);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
   const [isReconnectingAll, setIsReconnectingAll] = useState(false);
+  const [classroomPin, setClassroomPin] = useState<string>(
+    () => localStorage.getItem('classroom_unlock_pin') || '',
+  );
+
+  useEffect(() => {
+    fetch(`${API_BASE_URL}/devices/classroom-pin`)
+      .then((r) => r.json())
+      .then((res) => {
+        if (res.data?.pinCode !== undefined) {
+          setClassroomPin(res.data.pinCode);
+          localStorage.setItem('classroom_unlock_pin', res.data.pinCode);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -800,15 +815,36 @@ export function AdminSessionsView(): React.ReactElement {
   });
 
   const handleLock = async (locked: boolean) => {
+    let pinToUse = classroomPin.trim().replace(/[^0-9]/g, '');
+    if (!locked) {
+      try {
+        const pinRes = await fetch(`${API_BASE_URL}/devices/classroom-pin`);
+        if (pinRes.ok) {
+          const pinJson = await pinRes.json();
+          if (pinJson.data?.pinCode !== undefined) {
+            pinToUse = String(pinJson.data.pinCode).trim().replace(/[^0-9]/g, '');
+            setClassroomPin(pinToUse);
+          }
+        }
+      } catch {
+        // Fallback to cached classroomPin
+      }
+    }
+
     await fetch(`${API_BASE_URL}/devices/classroom-lock`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ locked }),
+      body: JSON.stringify({
+        locked,
+        pinCode: locked ? undefined : pinToUse,
+      }),
     });
     showToast(
       locked
         ? 'Đã phát lệnh KHÓA MÀN HÌNH xuống tất cả máy tính bảng qua MAC Wi-Fi.'
-        : 'Đã phát lệnh MỞ KHÓA màn hình cho toàn bộ máy tính bảng.',
+        : pinToUse
+          ? `Đã phát lệnh MỞ KHÓA màn hình với mã PIN [${pinToUse}] cho toàn bộ máy tính bảng.`
+          : 'Đã phát lệnh MỞ KHÓA màn hình cho toàn bộ máy tính bảng.',
     );
   };
 
@@ -873,6 +909,11 @@ export function AdminSessionsView(): React.ReactElement {
             className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs"
           >
             <Unlock className="w-3.5 h-3.5" /> Mở khóa tất cả máy
+            {classroomPin && (
+              <span className="text-[10px] bg-emerald-800/80 text-emerald-100 px-1.5 py-0.5 rounded font-mono ml-0.5">
+                PIN: {classroomPin}
+              </span>
+            )}
           </button>
         </div>
       </div>
