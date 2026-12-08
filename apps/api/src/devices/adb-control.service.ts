@@ -1,9 +1,10 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
+import { DatabaseService } from '../database/database.service';
 
 const execFileAsync = promisify(execFile);
 
@@ -155,7 +156,7 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
     return candidates;
   }
 
-  constructor() {
+  constructor(@Optional() private readonly db?: DatabaseService) {
     this.adbPath = this.resolveAdbBinaryPath();
     this.knownPortsCachePath = path.resolve(path.dirname(this.adbPath), 'adb-known-ports.json');
     this.classroomSettingsCachePath = path.resolve(path.dirname(this.adbPath), 'classroom-settings.json');
@@ -275,6 +276,64 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
     } catch {
       // Ignore cache write errors
     }
+
+    if (this.db?.isAvailable()) {
+      void this.db
+        .query(
+          `
+          INSERT INTO "classroom_settings" ("key", "value_json", "updated_at")
+          VALUES ('classroom_pin_code', $1::jsonb, NOW())
+          ON CONFLICT ("key") DO UPDATE SET
+            "value_json" = EXCLUDED."value_json",
+            "updated_at" = NOW()
+          `,
+          [JSON.stringify({ pinCode: this.classroomPinCode })],
+        )
+        .catch(() => undefined);
+    }
+  }
+
+  private async syncClassroomPinWithDb(): Promise<void> {
+    if (!this.db) return;
+    const ready = await this.db.ensureReady();
+    if (!ready) return;
+
+    try {
+      const res = await this.db.query<{ value_json: { pinCode?: string } }>(
+        `SELECT "value_json" FROM "classroom_settings" WHERE "key" = 'classroom_pin_code' LIMIT 1`,
+      );
+      const dbPin = res.rows[0]?.value_json?.pinCode;
+      if (dbPin !== undefined) {
+        const clean = String(dbPin).trim().replace(/[^0-9]/g, '');
+        if (clean !== this.classroomPinCode) {
+          this.classroomPinCode = clean;
+          try {
+            fs.writeFileSync(
+              this.classroomSettingsCachePath,
+              JSON.stringify(
+                { classroomPinCode: this.classroomPinCode, updatedAt: new Date().toISOString() },
+                null,
+                2,
+              ),
+              'utf8',
+            );
+          } catch {
+            // Ignore cache write error
+          }
+        }
+      } else {
+        await this.db.query(
+          `
+          INSERT INTO "classroom_settings" ("key", "value_json", "updated_at")
+          VALUES ('classroom_pin_code', $1::jsonb, NOW())
+          ON CONFLICT ("key") DO NOTHING
+          `,
+          [JSON.stringify({ pinCode: this.classroomPinCode })],
+        );
+      }
+    } catch {
+      // Ignore transient DB sync errors
+    }
   }
 
   getClassroomPin(): string {
@@ -304,6 +363,7 @@ export class AdbControlService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleInit() {
+    void this.syncClassroomPinWithDb();
     // Start ADB daemon in background and begin watchdog
     void this.refreshDevices();
 

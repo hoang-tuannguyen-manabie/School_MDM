@@ -34,6 +34,7 @@ import {
   type DeviceListFilterInput,
 } from '@school-mdm/validation';
 import { AuthRepositoryPort } from '../auth/auth.repository';
+import { DatabaseService } from '../database/database.service';
 import { ClassroomDpcAdapter } from '../mdm/adapters/classroom-dpc.adapter';
 import { DeviceSyncService, type SyncedSchoolDeviceRecord } from '../mdm/device-sync.service';
 import { ClassScopeService } from '../rbac/class-scope.service';
@@ -76,7 +77,9 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   >();
 
   private pingInterval?: NodeJS.Timeout;
+  private dbSyncTimer?: NodeJS.Timeout;
   private isScanningLan = false;
+  private isSyncingDb = false;
   private readonly registryCachePath: string;
   private readonly manuallyRemovedMacs = new Set<string>();
 
@@ -87,6 +90,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     private readonly classScope: ClassScopeService,
     private readonly authRepo: AuthRepositoryPort,
     @Optional() private readonly adbControlService?: AdbControlService,
+    @Optional() private readonly db?: DatabaseService,
   ) {
     this.registryCachePath = this.resolveRegistryCachePath();
     this.loadDevicesFromDisk();
@@ -138,8 +142,10 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       if (Array.isArray(raw.devices)) {
         for (const d of raw.devices) {
           if (!d || !d.id) continue;
+          const sanitizedName = this.sanitizeDeviceName(d.name);
           this.preRegisteredDevices.set(d.id, {
             ...d,
+            name: sanitizedName,
             lastSeenAt: d.lastSeenAt ? new Date(d.lastSeenAt) : null,
             registeredAt: d.registeredAt ? new Date(d.registeredAt) : new Date(),
           });
@@ -148,6 +154,14 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     } catch {
       // Ignore disk cache read errors
     }
+  }
+
+  private sanitizeDeviceName(name?: string): string {
+    const raw = (name || '').trim();
+    if (!raw) return 'Android Tablet';
+    return raw
+      .replace(/\(B\uFFFD+n\s*([0-9]+)\)/gi, '(Bàn $1)')
+      .replace(/\(Bn\s*([0-9]+)\)/gi, '(Bàn $1)');
   }
 
   private saveDevicesToDisk() {
@@ -163,6 +177,335 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       fs.writeFileSync(this.registryCachePath, JSON.stringify(payload, null, 2), 'utf8');
     } catch {
       // Ignore disk cache write errors
+    }
+    this.scheduleDbSync();
+  }
+
+  private scheduleDbSync() {
+    if (!this.db) return;
+    if (this.dbSyncTimer) {
+      clearTimeout(this.dbSyncTimer);
+    }
+    this.dbSyncTimer = setTimeout(() => {
+      void this.syncDevicesToDb();
+    }, 800);
+  }
+
+  private async ensureClassId(classCode: string): Promise<string | null> {
+    if (!this.db?.isAvailable()) return null;
+    const normalized = (classCode || 'KHO').trim() || 'KHO';
+
+    const existingClass = await this.db.query<{ id: string }>(
+      `SELECT "id" FROM "classes" WHERE "code" = $1 AND "deleted_at" IS NULL LIMIT 1`,
+      [normalized],
+    );
+    if (existingClass.rows[0]?.id) {
+      return existingClass.rows[0].id;
+    }
+
+    let yearId: string | undefined;
+    const existingYear = await this.db.query<{ id: string }>(
+      `SELECT "id" FROM "academic_years" WHERE "deleted_at" IS NULL ORDER BY "is_current" DESC, "created_at" ASC LIMIT 1`,
+    );
+    yearId = existingYear.rows[0]?.id;
+    if (!yearId) {
+      const createdYear = await this.db.query<{ id: string }>(
+        `
+        INSERT INTO "academic_years" ("code", "name", "start_date", "end_date", "is_current")
+        VALUES ('2025-2026', 'Năm học 2025 - 2026', '2025-09-01', '2026-05-31', true)
+        ON CONFLICT ("code") DO UPDATE SET "is_current" = true, "deleted_at" = NULL
+        RETURNING "id"
+        `,
+      );
+      yearId = createdYear.rows[0]?.id;
+    }
+    if (!yearId) return null;
+
+    const gradeMatch = normalized.match(/^(\d+)/);
+    const gradeLevel = gradeMatch ? parseInt(gradeMatch[1], 10) : 0;
+    const displayName = normalized === 'KHO' ? 'Kho máy dùng chung' : `Lớp ${normalized}`;
+    const createdClass = await this.db.query<{ id: string }>(
+      `
+      INSERT INTO "classes" ("academic_year_id", "code", "name", "grade_level", "is_active")
+      VALUES ($1::uuid, $2, $3, $4, true)
+      ON CONFLICT ("academic_year_id", "code") DO UPDATE SET "is_active" = true, "deleted_at" = NULL
+      RETURNING "id"
+      `,
+      [yearId, normalized, displayName, gradeLevel],
+    );
+    return createdClass.rows[0]?.id ?? null;
+  }
+
+  async syncWithDatabaseOnStartup(): Promise<void> {
+    if (!this.db) return;
+    const ready = await this.db.ensureReady();
+    if (!ready) return;
+
+    try {
+      const removedRes = await this.db.query<{ value_json: string[] }>(
+        `SELECT "value_json" FROM "classroom_settings" WHERE "key" = 'removed_macs' LIMIT 1`,
+      );
+      const dbRemoved = removedRes.rows[0]?.value_json;
+      if (Array.isArray(dbRemoved)) {
+        for (const m of dbRemoved) {
+          if (m) this.manuallyRemovedMacs.add(String(m));
+        }
+      }
+
+      const dbDevicesRes = await this.db.query<{
+        id: string;
+        asset_tag: string;
+        serial_number: string | null;
+        imei: string | null;
+        display_name: string;
+        manufacturer: string;
+        model: string;
+        status: string;
+        battery_level: number | null;
+        ip_address: string | null;
+        mac_address: string | null;
+        last_seen_at: Date | null;
+        enrolled_at: Date | null;
+        created_at: Date;
+        class_code: string | null;
+      }>(`
+        SELECT d.*,
+          (
+            SELECT c."code"
+            FROM "device_assignments" da
+            JOIN "classes" c ON c."id" = da."class_id"
+            WHERE da."device_id" = d."id" AND da."is_active" = true
+            LIMIT 1
+          ) AS class_code
+        FROM "devices" d
+        WHERE d."deleted_at" IS NULL
+      `);
+
+      let mergedFromDb = false;
+      for (const row of dbDevicesRes.rows) {
+        const localId = row.asset_tag || row.id;
+        if (!this.preRegisteredDevices.has(localId)) {
+          const macNorm = this.normalizeMacHex(
+            row.mac_address || row.serial_number || undefined,
+          );
+          if (macNorm && this.manuallyRemovedMacs.has(macNorm)) continue;
+
+          this.preRegisteredDevices.set(localId, {
+            id: localId,
+            androidId: row.serial_number ?? row.mac_address ?? undefined,
+            imei: row.imei ?? undefined,
+            serialNumber: row.serial_number ?? undefined,
+            ipAddress: row.ip_address ?? undefined,
+            macAddress: row.mac_address ?? undefined,
+            name: this.sanitizeDeviceName(row.display_name),
+            classCode: row.class_code ?? 'KHO',
+            status:
+              row.status === 'ONLINE'
+                ? 'ONLINE'
+                : row.status === 'OFFLINE'
+                  ? 'OFFLINE'
+                  : 'PENDING_DETECTION',
+            batteryLevel: row.battery_level ?? undefined,
+            model: row.model,
+            manufacturer: row.manufacturer,
+            lastSeenAt: row.last_seen_at ? new Date(row.last_seen_at) : null,
+            registeredAt: row.enrolled_at
+              ? new Date(row.enrolled_at)
+              : new Date(row.created_at),
+          });
+          mergedFromDb = true;
+        }
+      }
+
+      if (mergedFromDb) {
+        try {
+          const payload = {
+            devices: Array.from(this.preRegisteredDevices.values()).map((d) => ({
+              ...d,
+              lastSeenAt: d.lastSeenAt ? d.lastSeenAt.toISOString() : null,
+              registeredAt: d.registeredAt ? d.registeredAt.toISOString() : new Date().toISOString(),
+            })),
+            removedMacs: Array.from(this.manuallyRemovedMacs.values()),
+          };
+          fs.writeFileSync(this.registryCachePath, JSON.stringify(payload, null, 2), 'utf8');
+        } catch {
+          // Ignore disk cache write errors
+        }
+      }
+
+      await this.syncDevicesToDb();
+    } catch {
+      // Ignore startup DB sync failure and stay resilient
+    }
+  }
+
+  async syncDevicesToDb(): Promise<void> {
+    if (!this.db?.isAvailable() || this.isSyncingDb) return;
+    this.isSyncingDb = true;
+    try {
+      const classIdCache = new Map<string, string | null>();
+      const getClassId = async (code: string) => {
+        const key = (code || 'KHO').trim() || 'KHO';
+        if (!classIdCache.has(key)) {
+          classIdCache.set(key, await this.ensureClassId(key));
+        }
+        return classIdCache.get(key) ?? null;
+      };
+
+      for (const dev of this.preRegisteredDevices.values()) {
+        const serialClean = dev.serialNumber?.trim() || null;
+        const imeiClean = dev.imei?.trim() || null;
+        const dbStatus =
+          dev.status === 'ONLINE'
+            ? 'ONLINE'
+            : dev.status === 'OFFLINE'
+              ? 'OFFLINE'
+              : 'PENDING';
+
+        const existingBySerial = serialClean
+          ? await this.db.query<{ id: string; asset_tag: string }>(
+              `SELECT "id", "asset_tag" FROM "devices" WHERE "serial_number" = $1 LIMIT 1`,
+              [serialClean],
+            )
+          : { rows: [] };
+
+        let deviceUuid: string | undefined;
+        if (
+          existingBySerial.rows[0] &&
+          existingBySerial.rows[0].asset_tag !== dev.id
+        ) {
+          const updated = await this.db.query<{ id: string }>(
+            `
+            UPDATE "devices"
+            SET "asset_tag" = $2,
+                "imei" = $3,
+                "display_name" = $4,
+                "manufacturer" = $5,
+                "model" = $6,
+                "status" = $7::"DeviceStatus",
+                "battery_level" = $8,
+                "ip_address" = $9,
+                "mac_address" = $10,
+                "last_seen_at" = $11,
+                "enrolled_at" = $12,
+                "deleted_at" = NULL,
+                "updated_at" = NOW()
+            WHERE "id" = $1::uuid
+            RETURNING "id"
+            `,
+            [
+              existingBySerial.rows[0].id,
+              dev.id,
+              imeiClean,
+              this.sanitizeDeviceName(dev.name),
+              dev.manufacturer || 'Teclast',
+              dev.model || 'Teclast P30 (P30_ROW)',
+              dbStatus,
+              dev.batteryLevel ?? null,
+              dev.ipAddress ?? null,
+              dev.macAddress ?? null,
+              dev.lastSeenAt,
+              dev.registeredAt,
+            ],
+          );
+          deviceUuid = updated.rows[0]?.id;
+        } else {
+          const upserted = await this.db.query<{ id: string }>(
+            `
+            INSERT INTO "devices" (
+              "asset_tag", "serial_number", "imei", "display_name",
+              "manufacturer", "model", "android_version", "sdk_version",
+              "status", "battery_level", "ip_address", "mac_address",
+              "last_seen_at", "enrolled_at", "deleted_at"
+            )
+            VALUES (
+              $1, $2, $3, $4,
+              $5, $6, '14', 34,
+              $7::"DeviceStatus", $8, $9, $10,
+              $11, $12, NULL
+            )
+            ON CONFLICT ("asset_tag") DO UPDATE SET
+              "serial_number" = COALESCE(EXCLUDED."serial_number", "devices"."serial_number"),
+              "imei" = COALESCE(EXCLUDED."imei", "devices"."imei"),
+              "display_name" = EXCLUDED."display_name",
+              "manufacturer" = EXCLUDED."manufacturer",
+              "model" = EXCLUDED."model",
+              "status" = EXCLUDED."status",
+              "battery_level" = COALESCE(EXCLUDED."battery_level", "devices"."battery_level"),
+              "ip_address" = COALESCE(EXCLUDED."ip_address", "devices"."ip_address"),
+              "mac_address" = COALESCE(EXCLUDED."mac_address", "devices"."mac_address"),
+              "last_seen_at" = COALESCE(EXCLUDED."last_seen_at", "devices"."last_seen_at"),
+              "deleted_at" = NULL,
+              "updated_at" = NOW()
+            RETURNING "id"
+            `,
+            [
+              dev.id,
+              serialClean,
+              imeiClean,
+              this.sanitizeDeviceName(dev.name),
+              dev.manufacturer || 'Teclast',
+              dev.model || 'Teclast P30 (P30_ROW)',
+              dbStatus,
+              dev.batteryLevel ?? null,
+              dev.ipAddress ?? null,
+              dev.macAddress ?? null,
+              dev.lastSeenAt,
+              dev.registeredAt,
+            ],
+          );
+          deviceUuid = upserted.rows[0]?.id;
+        }
+
+        if (deviceUuid) {
+          const targetClassId = await getClassId(dev.classCode || 'KHO');
+          if (targetClassId) {
+            const activeAssign = await this.db.query<{ id: string; class_id: string }>(
+              `
+              SELECT "id", "class_id" FROM "device_assignments"
+              WHERE "device_id" = $1::uuid AND "is_active" = true
+              LIMIT 1
+              `,
+              [deviceUuid],
+            );
+            const current = activeAssign.rows[0];
+            if (!current || current.class_id !== targetClassId) {
+              if (current) {
+                await this.db.query(
+                  `
+                  UPDATE "device_assignments"
+                  SET "is_active" = false, "unassigned_at" = NOW(), "updated_at" = NOW()
+                  WHERE "id" = $1::uuid
+                  `,
+                  [current.id],
+                );
+              }
+              await this.db.query(
+                `
+                INSERT INTO "device_assignments" ("device_id", "class_id", "is_active", "assigned_at")
+                VALUES ($1::uuid, $2::uuid, true, NOW())
+                `,
+                [deviceUuid, targetClassId],
+              );
+            }
+          }
+        }
+      }
+
+      await this.db.query(
+        `
+        INSERT INTO "classroom_settings" ("key", "value_json", "updated_at")
+        VALUES ('removed_macs', $1::jsonb, NOW())
+        ON CONFLICT ("key") DO UPDATE SET
+          "value_json" = EXCLUDED."value_json",
+          "updated_at" = NOW()
+        `,
+        [JSON.stringify(Array.from(this.manuallyRemovedMacs.values()))],
+      );
+    } catch {
+      // Keep running seamlessly even if a transient DB error occurs
+    } finally {
+      this.isSyncingDb = false;
     }
   }
 
@@ -481,6 +824,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     this.seedKnownClassroomTablets();
+    void this.syncWithDatabaseOnStartup();
     void this.discoverAndSyncLanTablets();
 
     this.pingInterval = setInterval(() => {
@@ -491,6 +835,9 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy() {
     if (this.pingInterval) {
       clearInterval(this.pingInterval);
+    }
+    if (this.dbSyncTimer) {
+      clearTimeout(this.dbSyncTimer);
     }
   }
 
@@ -1139,6 +1486,16 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     }
     this.preRegisteredDevices.delete(id);
     this.saveDevicesToDisk();
+
+    if (this.db?.isAvailable()) {
+      void this.db
+        .query(
+          `UPDATE "devices" SET "deleted_at" = NOW(), "updated_at" = NOW() WHERE "asset_tag" = $1`,
+          [id],
+        )
+        .catch(() => undefined);
+    }
+
     return { success: true };
   }
 

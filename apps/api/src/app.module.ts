@@ -5,6 +5,7 @@ import { AuthModule } from './auth/auth.module';
 import { CommandsModule } from './commands/commands.module';
 import { validateApiEnvironment } from './config/env.validation';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { DatabaseModule } from './database/database.module';
 import { DevicesModule } from './devices/devices.module';
 import { HealthController } from './health/health.controller';
 import { MdmModule } from './mdm/mdm.module';
@@ -20,6 +21,7 @@ import { SessionsModule } from './sessions/sessions.module';
       envFilePath: ['../../.env', '../.env', '.env'],
       validate: validateApiEnvironment,
     }),
+    DatabaseModule,
     AuthModule,
     SchoolModule,
     MdmModule,

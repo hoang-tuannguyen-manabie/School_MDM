@@ -4,6 +4,7 @@ import { JwtAuthGuard } from './auth.guard';
 import { AuthRepositoryPort, InMemoryAuthRepository } from './auth.repository';
 import { AuthService } from './auth.service';
 import { PasswordService } from './password.service';
+import { PostgresAuthRepository } from './postgres-auth.repository';
 import { TokenService } from './token.service';
 
 @Module({
@@ -14,9 +15,10 @@ import { TokenService } from './token.service';
     AuthService,
     JwtAuthGuard,
     InMemoryAuthRepository,
+    PostgresAuthRepository,
     {
       provide: AuthRepositoryPort,
-      useExisting: InMemoryAuthRepository,
+      useExisting: PostgresAuthRepository,
     },
   ],
   exports: [AuthService, TokenService, PasswordService, JwtAuthGuard, AuthRepositoryPort],

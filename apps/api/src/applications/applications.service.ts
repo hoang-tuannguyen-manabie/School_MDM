@@ -21,6 +21,7 @@ import {
 } from '@school-mdm/validation';
 import { AuthRepositoryPort } from '../auth/auth.repository';
 import { CommandsService } from '../commands/commands.service';
+import { DatabaseService } from '../database/database.service';
 import { AdbControlService } from '../devices/adb-control.service';
 import { DevicesService } from '../devices/devices.service';
 import { MdmCapabilityService } from '../mdm/mdm-capability.service';
@@ -365,6 +366,7 @@ export class ApplicationsService implements OnModuleInit {
     private readonly classScope: ClassScopeService,
     private readonly authRepo: AuthRepositoryPort,
     @Optional() private readonly adbControlService?: AdbControlService,
+    @Optional() private readonly db?: DatabaseService,
   ) {
     for (const meta of TECLAST_P30_INSTALLED_APPS) {
       this.knownMetadataByPkg.set(meta.packageName, meta);
@@ -373,10 +375,133 @@ export class ApplicationsService implements OnModuleInit {
   }
 
   onModuleInit() {
-    // Automatically sync installed apps and enforce policies when API boots
+    // Sync catalog with Supabase first, then check connected tablet apps
     setTimeout(() => {
-      void this.syncAppsFromConnectedTablet();
-    }, 1500);
+      void (async () => {
+        await this.syncApplicationsWithDbOnStartup();
+        await this.syncAppsFromConnectedTablet();
+      })();
+    }, 1000);
+  }
+
+  private async syncApplicationsWithDbOnStartup(): Promise<void> {
+    if (!this.db) return;
+    const ready = await this.db.ensureReady();
+    if (!ready) return;
+
+    try {
+      const dbRes = await this.db.query<{
+        id: string;
+        package_name: string;
+        name: string;
+        category: string;
+        version_name: string;
+        version_code: number;
+        apk_url: string | null;
+        is_approved: boolean;
+        is_mandatory: boolean;
+        description: string | null;
+        created_at: Date;
+        updated_at: Date;
+      }>(`SELECT * FROM "applications" WHERE "deleted_at" IS NULL`);
+
+      const byPkg = new Map<string, ApplicationCatalogItemDto>();
+      for (const item of this.appsById.values()) {
+        byPkg.set(item.packageName, item);
+      }
+
+      if (dbRes.rows.length > 0) {
+        for (const row of dbRes.rows) {
+          const existing = byPkg.get(row.package_name);
+          if (existing && existing.id !== row.id) {
+            this.appsById.delete(existing.id);
+          }
+          const synced: ApplicationCatalogItemDto = {
+            id: row.id,
+            packageName: row.package_name,
+            name: row.name,
+            category: row.category,
+            versionName: row.version_name,
+            versionCode: row.version_code,
+            apkUrl: row.apk_url,
+            isApproved: row.is_approved,
+            isMandatory: row.is_mandatory,
+            description: row.description,
+            createdAt: new Date(row.created_at).toISOString(),
+            updatedAt: new Date(row.updated_at).toISOString(),
+          };
+          this.appsById.set(row.id, synced);
+        }
+      }
+
+      // Ensure any seeded default apps not yet in DB are inserted
+      for (const app of this.appsById.values()) {
+        await this.db.query(
+          `
+          INSERT INTO "applications" (
+            "id", "package_name", "name", "category", "version_name", "version_code",
+            "apk_url", "is_approved", "is_mandatory", "description"
+          )
+          VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          ON CONFLICT ("package_name") DO NOTHING
+          `,
+          [
+            app.id,
+            app.packageName,
+            app.name,
+            app.category,
+            app.versionName,
+            app.versionCode,
+            app.apkUrl ?? null,
+            app.isApproved,
+            app.isMandatory,
+            app.description ?? null,
+          ],
+        );
+      }
+    } catch {
+      // Ignore startup DB sync failure and continue with local catalog
+    }
+  }
+
+  private async persistAppToDb(app: ApplicationCatalogItemDto): Promise<void> {
+    if (!this.db?.isAvailable()) return;
+    try {
+      await this.db.query(
+        `
+        INSERT INTO "applications" (
+          "id", "package_name", "name", "category", "version_name", "version_code",
+          "apk_url", "is_approved", "is_mandatory", "description", "deleted_at"
+        )
+        VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL)
+        ON CONFLICT ("package_name") DO UPDATE SET
+          "name" = EXCLUDED."name",
+          "category" = EXCLUDED."category",
+          "version_name" = EXCLUDED."version_name",
+          "version_code" = EXCLUDED."version_code",
+          "apk_url" = COALESCE(EXCLUDED."apk_url", "applications"."apk_url"),
+          "is_approved" = EXCLUDED."is_approved",
+          "is_mandatory" = EXCLUDED."is_mandatory",
+          "description" = EXCLUDED."description",
+          "deleted_at" = NULL,
+          "updated_at" = NOW()
+        `,
+        [
+          app.id,
+          app.packageName,
+          app.name,
+          app.category,
+          app.versionName,
+          app.versionCode,
+          app.apkUrl ?? null,
+          app.isApproved,
+          app.isMandatory,
+          app.description ?? null,
+        ],
+      );
+    } catch {
+      // Ignore transient DB errors
+    }
   }
 
   private seedDefaultDeviceApps() {
@@ -478,6 +603,9 @@ export class ApplicationsService implements OnModuleInit {
     this.lastTabletSyncAt = nowIso;
     const updatedList = this.listApplications();
     await this.adbControlService.syncAppCatalogPermissions(updatedList);
+    for (const item of updatedList) {
+      void this.persistAppToDb(item);
+    }
 
     return {
       syncedFromHardware: true,
@@ -502,6 +630,7 @@ export class ApplicationsService implements OnModuleInit {
     app.isApproved = !app.isApproved;
     app.updatedAt = new Date().toISOString();
     void this.adbControlService?.syncAppCatalogPermissions(this.listApplications());
+    void this.persistAppToDb(app);
     return { ...app };
   }
 
@@ -520,6 +649,7 @@ export class ApplicationsService implements OnModuleInit {
       app.isApproved = true;
       app.updatedAt = new Date().toISOString();
       void this.adbControlService?.syncAppCatalogPermissions(this.listApplications());
+      void this.persistAppToDb(app);
     }
     this.activeKioskAppId = appId;
     void this.adbControlService?.setKioskApp(app.packageName);
@@ -566,6 +696,7 @@ export class ApplicationsService implements OnModuleInit {
     };
     this.appsById.set(id, app);
     void this.adbControlService?.syncAppCatalogPermissions(this.listApplications());
+    void this.persistAppToDb(app);
     return app;
   }
 
@@ -606,6 +737,7 @@ export class ApplicationsService implements OnModuleInit {
     };
 
     this.appsById.set(created.id, created);
+    void this.persistAppToDb(created);
 
     await this.authRepo.recordAuditLog({
       actorUserId: actor.id,
@@ -643,6 +775,7 @@ export class ApplicationsService implements OnModuleInit {
     existing.isApproved = isApproved;
     existing.updatedAt = new Date().toISOString();
     void this.adbControlService?.syncAppCatalogPermissions(this.listApplications());
+    void this.persistAppToDb(existing);
 
     await this.authRepo.recordAuditLog({
       actorUserId: actor.id,
