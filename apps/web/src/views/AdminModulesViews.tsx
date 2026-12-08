@@ -28,6 +28,7 @@ import { API_BASE_URL } from '../config/api';
 import { AppDeviceIcon } from '../components/AppDeviceIcon';
 import { ClassroomCountdownTimer } from '../components/ClassroomCountdownTimer';
 import { useClassroomRealtime } from '../hooks/useClassroomRealtime';
+import { useWorkspace } from '../context/WorkspaceContext';
 import type { ClassroomAppItem, ClassroomDeviceRecord } from './TeacherClassroomView';
 
 const PAGE_SIZE = 10;
@@ -498,6 +499,7 @@ const INITIAL_POLICIES: MacWifiPolicyRule[] = [
 ];
 
 export function AdminPoliciesView(): React.ReactElement {
+  const { setToolbarConfig } = useWorkspace();
   const [policies, setPolicies] = useState<MacWifiPolicyRule[]>(() => {
     const saved = localStorage.getItem('school_mdm_mac_policies_v1');
     if (saved) {
@@ -520,6 +522,28 @@ export function AdminPoliciesView(): React.ReactElement {
     setPolicies(next);
     localStorage.setItem('school_mdm_mac_policies_v1', JSON.stringify(next));
   };
+
+  useEffect(() => {
+    setToolbarConfig({
+      title: 'Chính sách Thiết bị & Kiosk',
+      primaryButton: {
+        label: 'Tạo Chính sách mới',
+        icon: 'add_box',
+        onClick: () => setShowAddModal(true),
+      },
+      buttons: [
+        {
+          id: 'enable-all-pol',
+          label: 'Bật tất cả chính sách',
+          icon: 'check_circle',
+          iconClassName: 'text-success',
+          onClick: () =>
+            savePolicies(policies.map((p) => ({ ...p, isActive: true, updatedAt: 'Đang kích hoạt' }))),
+        },
+      ],
+    });
+    return () => setToolbarConfig(null);
+  }, [policies.length]);
 
   const handleTogglePolicy = (id: string) => {
     const next = policies.map((p) => {
@@ -718,6 +742,7 @@ export function AdminPoliciesView(): React.ReactElement {
 // 3. PHIÊN HỌC (/sessions) — ĐIỀU KHIỂN PHIÊN HỌC & ĐỒNG HỒ ĐẾM GIỜ TRÊN TABLET
 // ============================================================================
 export function AdminSessionsView(): React.ReactElement {
+  const { setToolbarConfig, recordCommand } = useWorkspace();
   const [devices, setDevices] = useState<ClassroomDeviceRecord[]>([]);
   const [apps, setApps] = useState<ClassroomAppItem[]>([]);
   const [activeKioskApp, setActiveKioskApp] = useState<ClassroomAppItem | null>(null);
@@ -745,6 +770,35 @@ export function AdminSessionsView(): React.ReactElement {
     setToast(msg);
     setTimeout(() => setToast(null), 4000);
   };
+
+  useEffect(() => {
+    setToolbarConfig({
+      title: 'Phiên học Trực tiếp & Đồng hồ Tablet',
+      primaryButton: {
+        label: isReconnectingAll ? 'Đang Reconnect...' : 'Reconnect Tất cả',
+        icon: 'sync',
+        disabled: isReconnectingAll,
+        onClick: () => void handleReconnectAll(),
+      },
+      buttons: [
+        {
+          id: 'session-lock',
+          label: 'Khóa tất cả máy',
+          icon: 'lock',
+          iconClassName: 'text-light-error',
+          onClick: () => void handleLock(true),
+        },
+        {
+          id: 'session-unlock',
+          label: 'Mở khóa tất cả máy',
+          icon: 'lock_open',
+          iconClassName: 'text-success',
+          onClick: () => void handleLock(false),
+        },
+      ],
+    });
+    return () => setToolbarConfig(null);
+  }, [isReconnectingAll]);
 
   const handleReconnectDevice = async (d: ClassroomDeviceRecord) => {
     setReconnectingId(d.id);
@@ -838,6 +892,12 @@ export function AdminSessionsView(): React.ReactElement {
         locked,
         pinCode: locked ? undefined : pinToUse,
       }),
+    });
+    recordCommand({
+      commandType: locked ? 'SESSION_LOCK' : 'SESSION_UNLOCK',
+      target: 'Toàn bộ Tablet lớp học',
+      status: 'SUCCESS',
+      detail: locked ? 'Khóa màn hình trong phiên học' : 'Mở khóa màn hình trong phiên học',
     });
     showToast(
       locked
@@ -1141,6 +1201,7 @@ const INITIAL_USERS: SchoolUserItem[] = [
 ];
 
 export function AdminUsersView(): React.ReactElement {
+  const { setToolbarConfig } = useWorkspace();
   const [users, setUsers] = useState<SchoolUserItem[]>(() => {
     const saved = localStorage.getItem('school_mdm_users_v1');
     if (saved) {
@@ -1164,6 +1225,19 @@ export function AdminUsersView(): React.ReactElement {
     setUsers(next);
     localStorage.setItem('school_mdm_users_v1', JSON.stringify(next));
   };
+
+  useEffect(() => {
+    setToolbarConfig({
+      title: 'Người dùng & Phân quyền',
+      primaryButton: {
+        label: 'Thêm Tài khoản',
+        icon: 'person_add',
+        onClick: () => setShowModal(true),
+      },
+      buttons: [],
+    });
+    return () => setToolbarConfig(null);
+  }, []);
 
   const handleAddUser = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1357,9 +1431,27 @@ export function AdminUsersView(): React.ReactElement {
 // 5. BÁO CÁO (/reports) — BÁO CÁO THIẾT BỊ MAC WI-FI & ỨNG DỤNG TABLET
 // ============================================================================
 export function AdminReportsView(): React.ReactElement {
+  const { setToolbarConfig } = useWorkspace();
   const [devices, setDevices] = useState<ClassroomDeviceRecord[]>([]);
   const [apps, setApps] = useState<ClassroomAppItem[]>([]);
   const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setToolbarConfig({
+      title: 'Báo cáo Thống kê Thiết bị & Ứng dụng',
+      primaryButton: {
+        label: 'Làm mới Báo cáo',
+        icon: 'refresh',
+        onClick: () => {
+          void fetch(`${API_BASE_URL}/devices/classroom-status`)
+            .then((r) => r.json())
+            .then((j) => j?.data && setDevices(j.data));
+        },
+      },
+      buttons: [],
+    });
+    return () => setToolbarConfig(null);
+  }, []);
 
   useEffect(() => {
     Promise.all([
@@ -1538,11 +1630,38 @@ const INITIAL_LOGS: AuditLogItem[] = [
 ];
 
 export function AdminAuditLogsView(): React.ReactElement {
+  const { commandHistory, setToolbarConfig, refreshFleet } = useWorkspace();
   const [logs] = useState<AuditLogItem[]>(INITIAL_LOGS);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
 
-  const filtered = logs.filter(
+  useEffect(() => {
+    setToolbarConfig({
+      title: 'Nhật ký Hệ thống & Lịch sử Lệnh',
+      primaryButton: {
+        label: 'Làm mới Dữ liệu',
+        icon: 'refresh',
+        onClick: () => void refreshFleet(),
+      },
+      buttons: [],
+    });
+    return () => setToolbarConfig(null);
+  }, []);
+
+  const combinedLogs: AuditLogItem[] = [
+    ...commandHistory.map((c) => ({
+      id: c.id,
+      timestamp: `Phiên này, ${c.timestamp}`,
+      actor: 'Quản trị viên (Phiên hiện tại)',
+      actionType: c.commandType,
+      target: c.target,
+      result: (c.status === 'SUCCESS' ? 'SUCCESS' : 'INFO') as 'SUCCESS' | 'INFO',
+      detail: `${c.detail} [${c.status}]`,
+    })),
+    ...logs,
+  ];
+
+  const filtered = combinedLogs.filter(
     (l) =>
       l.actionType.toLowerCase().includes(search.toLowerCase()) ||
       l.detail.toLowerCase().includes(search.toLowerCase()) ||
@@ -1627,6 +1746,7 @@ export function AdminAuditLogsView(): React.ReactElement {
 // 7. CẤU HÌNH MDM (/mdm-config) — CHỈ SỬ DỤNG QUYỀN KIỂM SOÁT QUA MAC WI-FI
 // ============================================================================
 export function AdminMacWifiConfigView(): React.ReactElement {
+  const { setToolbarConfig } = useWorkspace();
   const [targetMacOrIp, setTargetMacOrIp] = useState('00:08:22:FC:BC:7D');
   const [isProbing, setIsProbing] = useState(false);
   const [isReconnectingAll, setIsReconnectingAll] = useState(false);
@@ -1642,6 +1762,27 @@ export function AdminMacWifiConfigView(): React.ReactElement {
   const [enableFloatingClock, setEnableFloatingClock] = useState(true);
   const [enableArpAutoResolve, setEnableArpAutoResolve] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    setToolbarConfig({
+      title: 'Cấu hình MDM & Kết nối MAC Wi-Fi',
+      primaryButton: {
+        label: isReconnectingAll ? 'Đang quét...' : 'Reconnect Toàn đội máy',
+        icon: 'sync',
+        disabled: isReconnectingAll,
+        onClick: () => void handleReconnectAllFromConfig(),
+      },
+      buttons: [
+        {
+          id: 'probe-mac',
+          label: 'Kiểm tra MAC / IP',
+          icon: 'wifi_find',
+          onClick: () => void handleTestMacConnection(),
+        },
+      ],
+    });
+    return () => setToolbarConfig(null);
+  }, [isReconnectingAll, targetMacOrIp]);
 
   const handleTestMacConnection = async () => {
     setIsProbing(true);

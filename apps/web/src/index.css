@@ -10,12 +10,17 @@
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
 
-  ::selection {
-    background-color: rgba(79, 70, 229, 0.18);
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: #f5f6f8;
     color: #0f172a;
   }
 
-  /* Sleek custom scrollbars for webkit and firefox */
+  ::selection {
+    background-color: rgba(37, 99, 235, 0.18);
+    color: #0f172a;
+  }
+
   * {
     scrollbar-width: thin;
     scrollbar-color: #cbd5e1 transparent;
@@ -39,3 +44,39 @@
     background: #94a3b8;
   }
 }
+
+.material-symbols-outlined {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+  user-select: none;
+}
+
+.theme-admin {
+  font-family: 'Inter', system-ui, sans-serif;
+  background-color: #f5f6f8;
+  color: #0f172a;
+}
+
+.theme-teacher {
+  font-family: 'AR One Sans', 'Inter', system-ui, sans-serif;
+  background-color: #f5faf8;
+  color: #171d1c;
+}
+
+.stitch-admin-module .rounded-2xl,
+.stitch-admin-module .rounded-xl {
+  border-radius: 4px !important;
+}
+
+.stitch-admin-module .rounded-lg {
+  border-radius: 4px !important;
+}
+

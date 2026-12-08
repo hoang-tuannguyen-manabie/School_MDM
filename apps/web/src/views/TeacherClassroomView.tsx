@@ -10,7 +10,6 @@ import {
   BatteryWarning,
   Send,
   X,
-  Play,
   Square,
   Tablet,
   CheckSquare,
@@ -31,9 +30,6 @@ import {
   EyeOff,
   LayoutDashboard,
   Globe,
-  PanelLeft,
-  PanelLeftClose,
-  HelpCircle,
   MessageSquare,
 } from 'lucide-react';
 import { cn } from '@school-mdm/ui';
@@ -43,10 +39,19 @@ import { ClassroomCountdownTimer } from '../components/ClassroomCountdownTimer';
 import { ChromeBrowsingManager } from '../components/ChromeBrowsingManager';
 import { DeviceQrPairingModal } from '../components/DeviceQrPairingModal';
 import { useClassroomRealtime } from '../hooks/useClassroomRealtime';
+import { MaterialIcon } from '../components/ui';
 
 const PAGE_SIZE = 10;
 
+type TeacherNavId = 'dashboard' | 'classrooms' | 'notifications' | 'account';
 type TeacherTabId = 'overview' | 'devices' | 'apps' | 'timer' | 'web' | 'broadcast';
+
+const TEACHER_CLASSROOMS = [
+  { code: '6A1', label: 'Lớp 6A1 — Phòng 104', subject: 'Toán & Tư duy Logic', block: 'Nhà A' },
+  { code: '6A2', label: 'Lớp 6A2 — Phòng 105', subject: 'Khoa học Tự nhiên', block: 'Nhà A' },
+  { code: '7A1', label: 'Lớp 7A1 — Phòng 301', subject: 'Tin học & AI', block: 'Nhà B' },
+  { code: '8A1', label: 'Lớp 8A1 — Phòng 305', subject: 'Tiếng Anh Giao tiếp', block: 'Nhà C' },
+];
 
 const TEACHER_MENU_ITEMS: Array<{
   id: TeacherTabId;
@@ -141,6 +146,12 @@ export function TeacherClassroomView({
   onOpenAdminLogin,
   onOpenOnboarding,
 }: TeacherClassroomViewProps): React.ReactElement {
+  const [teacherNav, setTeacherNav] = useState<TeacherNavId>(() => {
+    const saved = localStorage.getItem('teacher_portal_nav') as TeacherNavId | null;
+    return saved && ['dashboard', 'classrooms', 'notifications', 'account'].includes(saved)
+      ? saved
+      : 'dashboard';
+  });
   const [selectedClass, setSelectedClass] = useState('6A1');
   const [activeTab, setActiveTab] = useState<TeacherTabId>(() => {
     const saved = localStorage.getItem('teacher_portal_active_tab') as TeacherTabId | null;
@@ -148,9 +159,9 @@ export function TeacherClassroomView({
       ? saved
       : 'overview';
   });
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isSessionActive, setIsSessionActive] = useState(false);
   const [devices, setDevices] = useState<ClassroomDeviceRecord[]>([]);
+  const [fleetDevices, setFleetDevices] = useState<ClassroomDeviceRecord[]>([]);
   const [apps, setApps] = useState<ClassroomAppItem[]>([]);
   const [activeKioskApp, setActiveKioskApp] = useState<ClassroomAppItem | null>(null);
   const [isAllLocked, setIsAllLocked] = useState(false);
@@ -160,6 +171,11 @@ export function TeacherClassroomView({
   const [broadcastHistory, setBroadcastHistory] = useState<
     Array<{ id: string; text: string; sentAt: string }>
   >([]);
+
+  const handleSelectNav = (nav: TeacherNavId) => {
+    setTeacherNav(nav);
+    localStorage.setItem('teacher_portal_nav', nav);
+  };
 
   const handleSelectTab = (tab: TeacherTabId) => {
     setActiveTab(tab);
@@ -235,16 +251,23 @@ export function TeacherClassroomView({
     }, 4500);
   };
 
-  // Poll devices assigned to the current class
+  // Poll devices assigned to the current class AND school fleet for dashboard cards
   const fetchClassroomDevices = useCallback(async () => {
     try {
-      const res = await fetch(
-        `${API_BASE_URL}/devices/classroom-status?classCode=${selectedClass}`,
-      );
-      if (res.ok) {
-        const json = await res.json();
+      const [clsRes, allRes] = await Promise.all([
+        fetch(`${API_BASE_URL}/devices/classroom-status?classCode=${selectedClass}`),
+        fetch(`${API_BASE_URL}/devices/classroom-status`),
+      ]);
+      if (clsRes.ok) {
+        const json = await clsRes.json();
         if (json.data && Array.isArray(json.data)) {
           setDevices(json.data);
+        }
+      }
+      if (allRes.ok) {
+        const jsonAll = await allRes.json();
+        if (jsonAll.data && Array.isArray(jsonAll.data)) {
+          setFleetDevices(jsonAll.data);
         }
       }
     } catch {
@@ -262,6 +285,13 @@ export function TeacherClassroomView({
     classCode: selectedClass,
     onSnapshot: useCallback((liveDevices) => {
       setDevices(liveDevices);
+    }, []),
+  });
+
+  useClassroomRealtime<ClassroomDeviceRecord>({
+    classCode: 'ALL',
+    onSnapshot: useCallback((allLive) => {
+      setFleetDevices(allLive);
     }, []),
   });
 
@@ -667,8 +697,12 @@ export function TeacherClassroomView({
     safeSelectorPage * PAGE_SIZE,
   );
 
-  const currentMenuItem =
-    TEACHER_MENU_ITEMS.find((m) => m.id === activeTab) ?? TEACHER_MENU_ITEMS[0];
+  const lowBatteryDevices = devices.filter(
+    (d) => typeof d.batteryLevel === 'number' && d.batteryLevel > 0 && d.batteryLevel < 20,
+  );
+  const unreadNotifCount = lowBatteryDevices.length + broadcastHistory.length;
+  const activeClassMeta =
+    TEACHER_CLASSROOMS.find((c) => c.code === selectedClass) ?? TEACHER_CLASSROOMS[0];
 
   const getTabIcon = (id: TeacherTabId) => {
     switch (id) {
@@ -688,272 +722,715 @@ export function TeacherClassroomView({
   };
 
   return (
-    <div className="h-screen flex bg-slate-50 text-slate-900 overflow-hidden">
-      {/* Collapsible Fixed Sidebar (Matches Admin Portal Design) */}
-      <aside
-        className={cn(
-          'h-full bg-slate-900 text-slate-100 flex flex-col border-r border-slate-800 transition-all duration-300 ease-in-out shrink-0 select-none z-20',
-          isSidebarCollapsed ? 'w-20' : 'w-64',
-        )}
-      >
-        <div
-          className={cn(
-            'border-b border-slate-800 flex items-center transition-all',
-            isSidebarCollapsed ? 'h-16 justify-center p-2' : 'h-16 px-4 justify-between',
-          )}
-        >
-          {!isSidebarCollapsed ? (
-            <div className="flex items-center gap-2.5 overflow-hidden">
+    <div className="min-h-screen flex flex-col bg-teacher-bg text-teacher-on-surface font-teacher-body theme-teacher">
+      {/* Simple Stitch Teacher Top Navigation Bar (h-16) */}
+      <header className="h-16 bg-teacher-surface border-b border-teacher-outline-variant px-6 flex items-center justify-between shrink-0 sticky top-0 z-30">
+        <div className="flex items-center gap-8 min-w-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span className="inline-flex items-center justify-center w-9 h-9 rounded-md bg-teacher-primary text-teacher-on-primary p-1 shadow-xs">
               <img
                 src="/favicon.ico"
                 alt="School MDM"
-                className="w-8 h-8 rounded-lg object-contain bg-white/95 p-0.5 shrink-0 shadow-sm"
+                className="w-6 h-6 object-contain rounded-sm bg-white/95"
               />
-              <div className="overflow-hidden">
-                <h1 className="text-sm font-bold tracking-tight text-white truncate">
-                  School MDM
-                </h1>
-                <p className="text-[11px] text-slate-400 truncate">Cổng Giáo viên</p>
-              </div>
+            </span>
+            <div className="flex flex-col leading-tight">
+              <span className="font-teacher-display font-semibold text-[16px] text-teacher-on-surface">
+                School MDM Giáo viên
+              </span>
+              <span className="text-[12px] text-teacher-on-surface-variant">
+                Trợ lý Lớp học
+              </span>
             </div>
-          ) : null}
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
-            title={isSidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
-            aria-label={isSidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
-            className={cn(
-              'rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition flex items-center justify-center',
-              isSidebarCollapsed
-                ? 'w-10 h-10 bg-slate-800/80 text-indigo-400 hover:bg-slate-800 hover:text-white'
-                : 'p-1.5 ml-1',
-            )}
-          >
-            {isSidebarCollapsed ? (
-              <PanelLeft className="w-5 h-5" />
-            ) : (
-              <PanelLeftClose className="w-5 h-5" />
-            )}
-          </button>
+          <nav aria-label="Điều hướng Giáo viên" className="hidden md:flex items-center gap-1 h-16">
+            <button
+              type="button"
+              onClick={() => handleSelectNav('dashboard')}
+              className={cn(
+                'h-full px-3.5 border-b-2 text-[13px] font-medium whitespace-nowrap transition-colors inline-flex items-center',
+                teacherNav === 'dashboard'
+                  ? 'border-teacher-primary text-teacher-primary font-semibold'
+                  : 'border-transparent text-teacher-on-surface-variant hover:text-teacher-on-surface',
+              )}
+            >
+              Bảng điều khiển
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectNav('classrooms')}
+              className={cn(
+                'h-full px-3.5 border-b-2 text-[13px] font-medium whitespace-nowrap transition-colors inline-flex items-center',
+                teacherNav === 'classrooms'
+                  ? 'border-teacher-primary text-teacher-primary font-semibold'
+                  : 'border-transparent text-teacher-on-surface-variant hover:text-teacher-on-surface',
+              )}
+            >
+              Lớp học của tôi
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectNav('notifications')}
+              className={cn(
+                'h-full px-3.5 border-b-2 text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors',
+                teacherNav === 'notifications'
+                  ? 'border-teacher-primary text-teacher-primary font-semibold'
+                  : 'border-transparent text-teacher-on-surface-variant hover:text-teacher-on-surface',
+              )}
+            >
+              <span>Thông báo</span>
+              <span className="px-1.5 py-0.5 rounded-full bg-teacher-secondary-container text-teacher-on-secondary-container text-[11px] font-semibold tabular-nums">
+                {unreadNotifCount}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectNav('account')}
+              className={cn(
+                'h-full px-3.5 border-b-2 text-[13px] font-medium whitespace-nowrap transition-colors inline-flex items-center',
+                teacherNav === 'account'
+                  ? 'border-teacher-primary text-teacher-primary font-semibold'
+                  : 'border-transparent text-teacher-on-surface-variant hover:text-teacher-on-surface',
+              )}
+            >
+              Tài khoản
+            </button>
+          </nav>
         </div>
 
-        <nav
-          className={cn(
-            'flex-1 p-2 space-y-1.5 overflow-y-auto',
-            isSidebarCollapsed ? 'flex flex-col items-center' : '',
-          )}
-        >
-          {TEACHER_MENU_ITEMS.map((item) => {
-            const isActive = activeTab === item.id;
-            const Icon = getTabIcon(item.id);
-
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelectTab(item.id)}
-                title={item.label}
-                className={cn(
-                  'flex items-center rounded-xl text-sm font-medium transition-colors text-left',
-                  isSidebarCollapsed
-                    ? 'w-11 h-11 justify-center p-0 relative'
-                    : 'gap-3 px-3.5 py-2.5 w-full justify-between',
-                  isActive
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:bg-slate-800/80 hover:text-white',
-                )}
-              >
-                <span className="flex items-center gap-3 min-w-0">
-                  <Icon className={cn('shrink-0', isSidebarCollapsed ? 'w-5 h-5' : 'w-4 h-4')} />
-                  {!isSidebarCollapsed && <span className="truncate">{item.label}</span>}
-                </span>
-
-                {!isSidebarCollapsed && item.id === 'devices' && (
-                  <span
-                    className={cn(
-                      'px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums shrink-0',
-                      isActive
-                        ? 'bg-indigo-500 text-white'
-                        : 'bg-slate-800 text-slate-300',
-                    )}
-                  >
-                    {onlineDevices.length}/{devices.length}
-                  </span>
-                )}
-                {!isSidebarCollapsed && item.id === 'apps' && activeKioskApp && (
-                  <span
-                    className="w-2 h-2 rounded-full bg-emerald-400 shrink-0"
-                    title={`Đang ghim: ${activeKioskApp.name}`}
-                  />
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Bottom Sidebar Actions (Guide + Switch to Admin) */}
-        <div
-          className={cn(
-            'border-t border-slate-800 space-y-2',
-            isSidebarCollapsed ? 'p-2 flex flex-col items-center' : 'p-3',
-          )}
-        >
-          <button
-            type="button"
-            onClick={onOpenOnboarding}
-            title="Hướng dẫn 5 Bước"
-            aria-label="Hướng dẫn 5 Bước"
+        <div className="flex items-center gap-3 shrink-0">
+          <span
             className={cn(
-              'rounded-xl bg-slate-800/80 hover:bg-slate-800 text-indigo-300 text-xs font-semibold flex items-center transition',
-              isSidebarCollapsed
-                ? 'w-11 h-11 justify-center p-0'
-                : 'w-full justify-center gap-2 px-3 py-2.5',
+              'hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border',
+              isRealtimeConnected
+                ? 'bg-success-container text-on-success-container border-success/20'
+                : 'bg-warning-container text-on-warning-container border-warning/20',
             )}
           >
-            <HelpCircle className={cn('shrink-0', isSidebarCollapsed ? 'w-5 h-5' : 'w-4 h-4')} />
-            {!isSidebarCollapsed && <span>Hướng dẫn 5 Bước</span>}
-          </button>
+            <span
+              className={cn(
+                'w-2 h-2 rounded-full',
+                isRealtimeConnected ? 'bg-success animate-pulse' : 'bg-warning',
+              )}
+            />
+            {isRealtimeConnected ? 'Realtime' : 'Đang đồng bộ...'}
+          </span>
 
           <button
             type="button"
             onClick={onOpenAdminLogin}
-            title="Đăng nhập Cổng Quản trị viên"
-            aria-label="Cổng Quản trị viên"
-            className={cn(
-              'rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-200 text-xs font-semibold flex items-center transition',
-              isSidebarCollapsed
-                ? 'w-11 h-11 justify-center p-0'
-                : 'w-full justify-center gap-2 px-3 py-2.5',
-            )}
+            className="px-3 py-1.5 rounded border border-teacher-outline-variant bg-teacher-surface-low hover:bg-teacher-surface-container text-teacher-on-surface text-[12px] font-semibold inline-flex items-center gap-1.5 transition"
+            title="Đăng nhập Cổng Quản trị viên (Cần mật khẩu)"
           >
-            <Shield className={cn('shrink-0 text-indigo-400', isSidebarCollapsed ? 'w-5 h-5' : 'w-4 h-4')} />
-            {!isSidebarCollapsed && <span>Cổng Quản trị viên</span>}
+            <Shield className="w-3.5 h-3.5 text-teacher-primary" />
+            <span>Cổng Quản trị</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectNav('account')}
+            className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-teacher-surface-low border border-teacher-outline-variant hover:bg-teacher-surface-container transition"
+          >
+            <span className="inline-flex items-center justify-center w-7 h-7 rounded-full bg-teacher-secondary text-teacher-on-secondary text-[11px] font-semibold">
+              GV
+            </span>
+            <div className="flex flex-col leading-tight text-left">
+              <span className="text-[12px] font-semibold text-teacher-on-surface">
+                Giáo viên Lớp {selectedClass}
+              </span>
+              <span className="text-[11px] text-teacher-on-surface-variant">
+                {activeClassMeta.subject}
+              </span>
+            </div>
           </button>
         </div>
-      </aside>
+      </header>
 
-      {/* Main Content Area */}
-      <main className="flex-1 h-full p-6 lg:p-8 overflow-y-auto min-w-0 max-w-full">
-        <header className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-200">
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
-                {currentMenuItem.title}
-              </h2>
-              <span className="px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-semibold flex items-center gap-1.5 shadow-xs">
-                <Tablet className="w-3.5 h-3.5" /> Giáo viên • Lớp {selectedClass}
-              </span>
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border',
-                  isRealtimeConnected
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-amber-50 text-amber-700 border-amber-200',
-                )}
-                title={
-                  isRealtimeConnected
-                    ? 'WebSocket đang cập nhật tức thì'
-                    : 'Đang kết nối lại WebSocket'
-                }
-              >
-                <span
-                  className={cn(
-                    'w-2 h-2 rounded-full',
-                    isRealtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500',
-                  )}
-                />
-                {isRealtimeConnected ? 'Realtime' : 'Đang đồng bộ...'}
-              </span>
+      {/* Centered Teacher Workspace (max-w-[1200px]) */}
+      <main className="flex-1 w-full max-w-[1200px] mx-auto p-6 flex flex-col gap-6">
+        {/* Notification Toast */}
+        {toastMessage && (
+          <div className="p-3.5 rounded-md bg-teacher-surface border border-teacher-primary/40 text-[13px] text-teacher-on-surface flex items-center justify-between shadow-sm">
+            <div className="flex items-center gap-2 font-medium">
+              <CheckCircle2 className="w-4 h-4 text-teacher-primary shrink-0" />
+              <span>{toastMessage}</span>
             </div>
-            <p className="text-sm text-slate-600 mt-1">{currentMenuItem.subtitle}</p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Class selector */}
-            <select
-              value={selectedClass}
-              onChange={(e) => {
-                setSelectedClass(e.target.value);
-                setDevicePage(1);
-              }}
-              aria-label="Chọn lớp giảng dạy"
-              className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 shadow-xs hover:border-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 transition"
-            >
-              <option value="6A1">Lớp 6A1 • Môn Toán</option>
-              <option value="6A2">Lớp 6A2 • Môn Khoa học</option>
-              <option value="7A1">Lớp 7A1 • Môn Tin học</option>
-              <option value="8A1">Lớp 8A1 • Môn Tiếng Anh</option>
-            </select>
-
             <button
               type="button"
-              onClick={() => {
-                setIsSessionActive(!isSessionActive);
-                showToast(
-                  isSessionActive
-                    ? 'Đã kết thúc tiết học. Thiết bị được trả về trạng thái tự do.'
-                    : 'Đã bắt đầu tiết học mới. Áp dụng quyền kiểm soát qua MAC Wi-Fi.',
-                );
-              }}
-              className={cn(
-                'px-3.5 py-2 rounded-xl text-xs font-semibold transition flex items-center gap-1.5 shadow-xs',
-                isSessionActive
-                  ? 'bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200'
-                  : 'bg-indigo-600 text-white hover:bg-indigo-700',
-              )}
+              onClick={() => setToastMessage(null)}
+              className="text-teacher-on-surface-variant hover:text-teacher-on-surface p-1 rounded"
             >
-              {isSessionActive ? (
-                <>
-                  <Square className="w-3.5 h-3.5" /> Kết thúc tiết học
-                </>
-              ) : (
-                <>
-                  <Play className="w-3.5 h-3.5" /> Bắt đầu tiết học
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenAdminLogin}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-100 text-xs font-semibold transition flex items-center gap-2 shadow-xs"
-              title="Đăng nhập Cổng Quản trị viên (Cần mật khẩu)"
-            >
-              <Shield className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Cổng Quản trị viên</span>
+              <X className="w-4 h-4" />
             </button>
           </div>
-        </header>
+        )}
 
-        <div className="mt-6 space-y-6">
-          {/* Notification Toast */}
-          {toastMessage && (
-            <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-950 flex items-center justify-between shadow-sm animate-in fade-in duration-150">
-              <div className="flex items-center gap-2 font-medium">
-                <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />
-                <span>{toastMessage}</span>
+        {/* VIEW 1: TEACHER DASHBOARD (Stitch teacher_dashboard) */}
+        {teacherNav === 'dashboard' && (
+          <>
+            {/* Welcome & Live Session Banner */}
+            <section className="bg-teacher-surface border border-teacher-outline-variant rounded-md p-6 flex flex-wrap items-center justify-between gap-6 shadow-[0_2px_8px_rgba(0,104,96,0.05)]">
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-semibold text-teacher-primary uppercase tracking-wider">
+                  Năm học 2026–2027
+                </span>
+                <h1 className="font-teacher-display text-[24px] leading-8 font-semibold text-teacher-on-surface">
+                  Chào thầy/cô — Phụ trách Lớp {selectedClass}
+                </h1>
+                <p className="text-[14px] text-teacher-on-surface-variant">
+                  Hiện có{' '}
+                  <strong className="text-teacher-primary">
+                    {onlineDevices.length} / {devices.length}
+                  </strong>{' '}
+                  máy tính bảng học sinh Lớp {selectedClass} đang sẵn sàng cho tiết học (tổng{' '}
+                  {fleetDevices.filter((d) => d.status === 'ONLINE').length}/{fleetDevices.length}{' '}
+                  máy toàn trường).
+                </p>
               </div>
-              <button
-                onClick={() => setToastMessage(null)}
-                className="text-indigo-400 hover:text-indigo-700 p-1 rounded-lg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSelectNav('classrooms');
+                    handleSelectTab('overview');
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded bg-teacher-primary text-teacher-on-primary hover:bg-teacher-primary-container text-[13px] font-semibold transition-colors shadow-xs"
+                >
+                  <MaterialIcon name="play_circle" size={18} />
+                  <span>Mở Phiên học Lớp {selectedClass}</span>
+                </button>
+              </div>
+            </section>
 
+            {/* Assigned Classrooms Grid */}
+            <section aria-label="Lớp học được phân công" className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-teacher-display text-[18px] font-medium text-teacher-on-surface">
+                  Lớp học của tôi
+                </h2>
+                <span className="text-[13px] text-teacher-on-surface-variant">
+                  Hiển thị {TEACHER_CLASSROOMS.length} lớp học trong hệ thống
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-stretch">
+                {TEACHER_CLASSROOMS.map((cls) => {
+                  const clsFleet = fleetDevices.filter((d) => d.classCode === cls.code);
+                  const clsOnline = clsFleet.filter((d) => d.status === 'ONLINE').length;
+                  const clsLowBat = clsFleet.filter(
+                    (d) => typeof d.batteryLevel === 'number' && d.batteryLevel < 20,
+                  ).length;
+                  const isCurrentLive = selectedClass === cls.code && (isSessionActive || clsOnline > 0);
+
+                  return (
+                    <article
+                      key={cls.code}
+                      className="bg-teacher-surface border border-teacher-outline-variant rounded-md p-6 flex flex-col justify-between gap-4 shadow-[0_2px_8px_rgba(0,104,96,0.04)]"
+                    >
+                      <div className="flex flex-col gap-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex flex-col">
+                            <h3 className="text-[16px] font-semibold text-teacher-on-surface">
+                              {cls.label}
+                            </h3>
+                            <span className="text-[13px] text-teacher-on-surface-variant">
+                              {cls.subject} · {cls.block}
+                            </span>
+                          </div>
+                          {isCurrentLive ? (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-success-container text-on-success-container text-[12px] font-medium">
+                              <span className="w-2 h-2 rounded-full bg-success" />
+                              Đang hoạt động
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-teacher-surface-container text-teacher-on-surface-variant text-[12px] font-medium">
+                              {clsOnline > 0 ? 'Có máy online' : 'Chưa mở tiết'}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-4 pt-3 border-t border-teacher-outline-variant">
+                          <div className="flex flex-col">
+                            <span className="text-[12px] text-teacher-on-surface-variant">
+                              Tablet sẵn sàng
+                            </span>
+                            <span
+                              className={cn(
+                                'text-[16px] font-semibold tabular-nums',
+                                clsOnline > 0 ? 'text-success' : 'text-teacher-on-surface',
+                              )}
+                            >
+                              {clsOnline} / {clsFleet.length} Trực tuyến
+                            </span>
+                          </div>
+                          <div className="flex flex-col">
+                            <span className="text-[12px] text-teacher-on-surface-variant">
+                              {clsLowBat > 0 ? 'Cảnh báo pin' : 'Ứng dụng Kiosk'}
+                            </span>
+                            <span
+                              className={cn(
+                                'text-[14px] font-medium truncate',
+                                clsLowBat > 0 ? 'text-warning' : 'text-teacher-on-surface',
+                              )}
+                            >
+                              {clsLowBat > 0
+                                ? `${clsLowBat} máy pin yếu`
+                                : activeKioskApp?.name || 'Cho phép đa ứng dụng'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-3 border-t border-teacher-outline-variant">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedClass(cls.code);
+                            setDevicePage(1);
+                            handleSelectNav('classrooms');
+                            handleSelectTab('devices');
+                          }}
+                          className="text-teacher-primary hover:underline text-[13px] font-medium"
+                        >
+                          Xem Lớp &amp; Thiết bị
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedClass(cls.code);
+                            setDevicePage(1);
+                            setIsSessionActive(true);
+                            handleSelectNav('classrooms');
+                            handleSelectTab('overview');
+                          }}
+                          className={cn(
+                            'px-4 py-1.5 rounded text-[13px] font-medium transition',
+                            selectedClass === cls.code
+                              ? 'border border-teacher-outline-variant bg-teacher-surface-low hover:bg-teacher-surface-container text-teacher-on-surface'
+                              : 'bg-teacher-primary text-teacher-on-primary hover:bg-teacher-primary-container',
+                          )}
+                        >
+                          {selectedClass === cls.code ? 'Điều khiển tiết học' : 'Bắt đầu tiết học'}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Notifications & Teacher Account Split (8 / 4) */}
+            <section className="grid grid-cols-12 gap-6">
+              <div className="col-span-12 lg:col-span-8 bg-teacher-surface border border-teacher-outline-variant rounded-md p-6 flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-teacher-display text-[18px] font-medium text-teacher-on-surface">
+                    Thông báo Lớp học
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNav('notifications')}
+                    className="text-[12px] font-medium text-teacher-primary hover:underline"
+                  >
+                    Gửi thông báo mới ({unreadNotifCount})
+                  </button>
+                </div>
+
+                <div className="divide-y divide-teacher-outline-variant">
+                  {lowBatteryDevices.map((d) => (
+                    <div
+                      key={d.id}
+                      className="py-2.5 flex items-start justify-between gap-4"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <MaterialIcon
+                          name="battery_alert"
+                          size={18}
+                          className="text-warning mt-0.5"
+                        />
+                        <div className="flex flex-col">
+                          <span className="text-[14px] font-semibold text-teacher-on-surface">
+                            Lớp {selectedClass} · Thiết bị pin dưới 20%
+                          </span>
+                          <span className="text-[13px] text-teacher-on-surface-variant">
+                            {d.name} ({d.ipAddress || d.macAddress || d.id}) còn {d.batteryLevel}%.
+                            Vui lòng cắm sạc sau tiết học.
+                          </span>
+                        </div>
+                      </div>
+                      <span className="font-mono text-[12px] text-teacher-on-surface-variant shrink-0">
+                        {d.lastSeen || 'Vừa xong'}
+                      </span>
+                    </div>
+                  ))}
+
+                  {broadcastHistory.slice(0, 3).map((b) => (
+                    <div
+                      key={b.id}
+                      className="py-2.5 flex items-start justify-between gap-4"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <MaterialIcon
+                          name="campaign"
+                          size={18}
+                          className="text-teacher-primary mt-0.5"
+                        />
+                        <div className="flex flex-col">
+                          <span className="text-[14px] font-semibold text-teacher-on-surface">
+                            Đã phát thông điệp xuống lớp {selectedClass}
+                          </span>
+                          <span className="text-[13px] text-teacher-on-surface-variant">
+                            {b.text}
+                          </span>
+                        </div>
+                      </div>
+                      <span className="font-mono text-[12px] text-teacher-on-surface-variant shrink-0">
+                        {b.sentAt}
+                      </span>
+                    </div>
+                  ))}
+
+                  {lowBatteryDevices.length === 0 && broadcastHistory.length === 0 && (
+                    <div className="py-6 text-center text-[13px] text-teacher-on-surface-variant">
+                      Tất cả thiết bị ổn định. Bấm &ldquo;Gửi thông báo mới&rdquo; để phát nhắc nhở
+                      xuống màn hình Tablet học sinh.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="col-span-12 lg:col-span-4 bg-teacher-surface border border-teacher-outline-variant rounded-md p-6 flex flex-col gap-4">
+                <h2 className="font-teacher-display text-[18px] font-medium text-teacher-on-surface">
+                  Tài khoản Giáo viên
+                </h2>
+                <dl className="flex flex-col gap-2.5 text-[13px]">
+                  <div className="flex items-center justify-between">
+                    <dt className="text-teacher-on-surface-variant">Vai trò</dt>
+                    <dd className="px-2 py-0.5 rounded bg-teacher-secondary-container text-teacher-on-secondary-container text-[12px] font-semibold">
+                      TEACHER
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <dt className="text-teacher-on-surface-variant">Lớp đang chọn</dt>
+                    <dd className="font-medium text-teacher-on-surface">Lớp {selectedClass}</dd>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <dt className="text-teacher-on-surface-variant">Mã PIN lớp</dt>
+                    <dd className="font-mono text-[12px] text-teacher-on-surface">
+                      {classroomPin ? '••••' : 'Chưa đặt'}
+                    </dd>
+                  </div>
+                </dl>
+                <div className="mt-auto flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={onOpenOnboarding}
+                    className="w-full py-2 rounded border border-teacher-outline-variant bg-teacher-surface-low hover:bg-teacher-surface-container text-teacher-on-surface text-[13px] font-medium"
+                  >
+                    Hướng dẫn 5 Bước sử dụng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenAdminLogin}
+                    className="w-full py-2 rounded border border-teacher-primary/30 bg-teacher-primary/10 hover:bg-teacher-primary/20 text-teacher-primary text-[13px] font-semibold"
+                  >
+                    Mở Cổng Quản trị viên
+                  </button>
+                </div>
+              </div>
+            </section>
+          </>
+        )}
+
+        {/* VIEW 2: CLASSROOM & LIVE SESSION (Stitch teacher_classroom_session + full tools) */}
+        {teacherNav === 'classrooms' && (
+          <>
+            {/* Breadcrumb & Classroom Header */}
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleSelectNav('dashboard')}
+                  className="inline-flex items-center gap-1 text-teacher-primary hover:underline text-[12px] font-medium w-fit"
+                >
+                  <MaterialIcon name="arrow_back" size={15} />
+                  <span>Quay lại Bảng điều khiển</span>
+                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <h1 className="font-teacher-display text-[24px] font-semibold text-teacher-on-surface">
+                    {activeClassMeta.label}
+                  </h1>
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] font-medium',
+                      isSessionActive
+                        ? 'bg-success-container text-on-success-container'
+                        : 'bg-teacher-surface-container text-teacher-on-surface-variant',
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'w-2 h-2 rounded-full',
+                        isSessionActive ? 'bg-success animate-pulse' : 'bg-teacher-outline',
+                      )}
+                    />
+                    {isSessionActive ? 'Tiết học đang hoạt động' : 'Sẵn sàng mở tiết'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <select
+                  value={selectedClass}
+                  onChange={(e) => {
+                    setSelectedClass(e.target.value);
+                    setDevicePage(1);
+                  }}
+                  aria-label="Chọn lớp giảng dạy"
+                  className="px-3 py-2 rounded border border-teacher-outline-variant bg-teacher-surface text-[13px] font-medium text-teacher-on-surface focus:outline-none focus:ring-2 focus:ring-teacher-primary/30"
+                >
+                  {TEACHER_CLASSROOMS.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label} · {c.subject}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[13px] text-teacher-on-surface-variant">
+                  {onlineDevices.length} / {devices.length} tablet đang kết nối
+                </span>
+              </div>
+            </div>
+
+            {/* Authorized Learning Session Controls */}
+            <section
+              aria-label="Điều khiển Phiên học"
+              className="bg-teacher-surface border border-teacher-outline-variant rounded-md p-6 flex flex-wrap items-center justify-between gap-4 shadow-[0_2px_8px_rgba(0,104,96,0.04)]"
+            >
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-semibold text-teacher-primary uppercase tracking-wider">
+                  Chế độ Tiết học Hiện tại
+                </span>
+                <h2 className="text-[16px] font-semibold text-teacher-on-surface">
+                  {activeKioskApp
+                    ? `Đang ghim ứng dụng: ${activeKioskApp.name}`
+                    : `Đa ứng dụng được phép (${apps.filter((a) => a.isApproved).length} app)`}
+                </h2>
+                <p className="text-[13px] text-teacher-on-surface-variant">
+                  {onlineDevices.length} tablet trực tuyến · Kiểm soát trực tiếp qua MAC Wi-Fi &amp; ADB
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('apps')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-teacher-outline-variant bg-teacher-surface-low hover:bg-teacher-surface-container text-teacher-on-surface text-[13px] font-medium"
+                >
+                  <MaterialIcon name="apps" size={17} />
+                  <span>Đổi App bài học</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLockAll}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-teacher-outline-variant bg-teacher-surface-low hover:bg-teacher-surface-container text-teacher-on-surface text-[13px] font-medium"
+                >
+                  <MaterialIcon name="pause_circle" size={17} className="text-warning" />
+                  <span>Khóa màn hình</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUnlockPinInput(classroomPin);
+                    setUnlockModal({ isOpen: true, targetDevice: null });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-teacher-outline-variant bg-teacher-surface-low hover:bg-teacher-surface-container text-teacher-on-surface text-[13px] font-medium"
+                >
+                  <MaterialIcon name="lock_open" size={17} className="text-success" />
+                  <span>Mở khóa</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSessionActive(!isSessionActive);
+                    showToast(
+                      isSessionActive
+                        ? 'Đã kết thúc tiết học. Thiết bị được trả về trạng thái tự do.'
+                        : 'Đã bắt đầu tiết học mới. Áp dụng quyền kiểm soát qua MAC Wi-Fi.',
+                    );
+                  }}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-3.5 py-2 rounded text-[13px] font-semibold transition',
+                    isSessionActive
+                      ? 'bg-teacher-error text-teacher-on-error hover:bg-teacher-error-container hover:text-teacher-on-error-container'
+                      : 'bg-teacher-primary text-teacher-on-primary hover:bg-teacher-primary-container',
+                  )}
+                >
+                  <MaterialIcon name={isSessionActive ? 'stop_circle' : 'play_circle'} size={17} />
+                  <span>{isSessionActive ? 'Kết thúc tiết học' : 'Bắt đầu tiết học'}</span>
+                </button>
+              </div>
+            </section>
+
+            {/* Sub-navigation Pill Bar for all Classroom Teaching Tools */}
+            <div className="flex flex-wrap items-center gap-2 bg-teacher-surface border border-teacher-outline-variant rounded-md p-2">
+              {TEACHER_MENU_ITEMS.map((item) => {
+                const isActive = activeTab === item.id;
+                const Icon = getTabIcon(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectTab(item.id)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-[13px] font-medium transition',
+                      isActive
+                        ? 'bg-teacher-primary text-teacher-on-primary shadow-xs'
+                        : 'text-teacher-on-surface-variant hover:bg-teacher-surface-low hover:text-teacher-on-surface',
+                    )}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{item.label}</span>
+                    {item.id === 'devices' && (
+                      <span
+                        className={cn(
+                          'px-1.5 py-0.2 rounded-full text-[11px] tabular-nums',
+                          isActive
+                            ? 'bg-white/20 text-white'
+                            : 'bg-teacher-secondary-container text-teacher-on-secondary-container',
+                        )}
+                      >
+                        {onlineDevices.length}/{devices.length}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Stitch Readiness Tablet Grid inside Overview sub-tab */}
+            {activeTab === 'overview' && (
+              <section
+                aria-label="Danh sách Tablet học sinh"
+                className="bg-teacher-surface border border-teacher-outline-variant rounded-md p-6 flex flex-col gap-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-teacher-outline-variant pb-3">
+                  <div>
+                    <h2 className="font-teacher-display text-[18px] font-medium text-teacher-on-surface">
+                      Máy tính bảng Lớp {selectedClass} ({devices.length})
+                    </h2>
+                    <p className="text-[12px] text-teacher-on-surface-variant">
+                      Trạng thái kết nối thời gian thực qua Wi-Fi
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleReconnectAllDevices}
+                      disabled={isReconnectingAll}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-teacher-outline-variant bg-teacher-surface-low hover:bg-teacher-surface-container text-teacher-on-surface text-[12px] font-medium"
+                    >
+                      <RefreshCw
+                        className={cn('w-3.5 h-3.5 text-teacher-primary', isReconnectingAll && 'animate-spin')}
+                      />
+                      <span>{isReconnectingAll ? 'Đang quét...' : 'Quét lại kết nối'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowQrPairingModal(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-teacher-primary text-teacher-on-primary hover:bg-teacher-primary-container text-[12px] font-medium"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>Ghép nối QR</span>
+                    </button>
+                  </div>
+                </div>
+
+                {devices.length === 0 ? (
+                  <div className="py-8 text-center text-[13px] text-teacher-on-surface-variant">
+                    Chưa có máy tính bảng nào trong Lớp {selectedClass}. Bấm &ldquo;Ghép nối QR&rdquo;
+                    hoặc chuyển sang tab Thiết bị lớp học để chọn từ kho máy.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+                    {devices.map((dev) => {
+                      const isOnline = dev.status === 'ONLINE';
+                      const lowBat =
+                        typeof dev.batteryLevel === 'number' &&
+                        dev.batteryLevel > 0 &&
+                        dev.batteryLevel < 20;
+
+                      return (
+                        <div
+                          key={dev.id}
+                          onClick={() => {
+                            if (!isOnline) void handleReconnectDevice(dev);
+                          }}
+                          className={cn(
+                            'p-4 rounded border flex flex-col gap-2 transition',
+                            lowBat
+                              ? 'border-warning bg-warning-container/30'
+                              : 'border-teacher-outline-variant bg-teacher-surface-low hover:bg-teacher-surface-container',
+                            !isOnline && 'cursor-pointer',
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[14px] font-semibold text-teacher-on-surface truncate">
+                              {dev.name}
+                            </span>
+                            <span
+                              className={cn(
+                                'w-2.5 h-2.5 rounded-full shrink-0',
+                                lowBat
+                                  ? 'bg-warning'
+                                  : isOnline
+                                    ? 'bg-success'
+                                    : 'bg-teacher-outline',
+                              )}
+                              title={isOnline ? 'Đang kết nối' : 'Ngoại tuyến'}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[12px] text-teacher-on-surface-variant truncate">
+                              {dev.ipAddress || dev.macAddress || dev.id.slice(0, 10)}
+                            </span>
+                            <span
+                              className={cn(
+                                'font-mono text-[12px] tabular-nums shrink-0',
+                                lowBat
+                                  ? 'text-warning'
+                                  : isOnline
+                                    ? 'text-success'
+                                    : 'text-teacher-on-surface-variant',
+                              )}
+                            >
+                              {typeof dev.batteryLevel === 'number'
+                                ? `${dev.batteryLevel}%`
+                                : isOnline
+                                  ? 'Online'
+                                  : 'Offline'}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Integrated Functional Sub-Tabs (preserving all existing features!) */}
+            <div className="space-y-6">
           {/* TAB: DEVICES */}
           {activeTab === 'devices' && (
-            <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+            <div className="p-5 rounded-md bg-teacher-surface border border-teacher-outline-variant shadow-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-teacher-outline-variant">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs shrink-0">
+              <div className="w-10 h-10 rounded bg-teacher-primary text-teacher-on-primary flex items-center justify-center shadow-xs shrink-0">
                 <Tablet className="w-5 h-5" />
               </div>
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-base font-bold text-slate-900">
+                  <h2 className="text-base font-bold text-teacher-on-surface">
                     Máy Tính Bảng Đang Được Điều Khiển — Lớp {selectedClass}
                   </h2>
                   <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold flex items-center gap-1.5">
@@ -963,7 +1440,7 @@ export function TeacherClassroomView({
                   <span className="px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold">
                     Không kết nối: {disconnectedDevices.length}
                   </span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold">
+                  <span className="px-2.5 py-0.5 rounded-full bg-teacher-secondary-container text-teacher-on-secondary-container text-xs font-bold">
                     Đang hoạt động: {activeDevices.length}
                   </span>
                   <span
@@ -1820,7 +2297,287 @@ export function TeacherClassroomView({
               </div>
             </div>
           )}
-        </div>
+            </div>
+          </>
+        )}
+
+        {/* VIEW 3: NOTIFICATIONS & BROADCASTS (Stitch Teacher Companion) */}
+        {teacherNav === 'notifications' && (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h1 className="font-teacher-display text-[24px] font-semibold text-teacher-on-surface">
+                  Thông báo &amp; Cảnh báo Lớp {selectedClass}
+                </h1>
+                <p className="text-[13px] text-teacher-on-surface-variant">
+                  Theo dõi cảnh báo pin/kết nối thực tế và gửi nhắc nhở trực tiếp tới toàn bộ tablet trong lớp.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  handleSelectNav('classrooms');
+                  handleSelectTab('devices');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-teacher-outline-variant bg-teacher-surface hover:bg-teacher-surface-low text-teacher-on-surface text-[13px] font-medium"
+              >
+                <MaterialIcon name="tablet_android" size={16} />
+                <span>Xem thiết bị lớp</span>
+              </button>
+            </div>
+
+            {/* Hardware Alerts derived strictly from live device telemetry */}
+            <section className="bg-teacher-surface border border-teacher-outline-variant rounded-md p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-teacher-display text-[16px] font-medium text-teacher-on-surface flex items-center gap-2">
+                  <MaterialIcon name="warning_amber" size={18} className="text-warning" />
+                  <span>Cảnh báo thiết bị thời gian thực</span>
+                </h2>
+                <span className="text-[12px] text-teacher-on-surface-variant">
+                  {devices.filter((d) => (d.batteryLevel !== null && d.batteryLevel !== undefined && d.batteryLevel <= 20) || d.status !== 'ONLINE').length} mục
+                </span>
+              </div>
+              {(() => {
+                const alertDevices = devices.filter(
+                  (d) =>
+                    (d.batteryLevel !== null && d.batteryLevel !== undefined && d.batteryLevel <= 20) ||
+                    d.status !== 'ONLINE',
+                );
+                if (alertDevices.length === 0) {
+                  return (
+                    <div className="p-4 rounded border border-teacher-outline-variant bg-teacher-surface-low text-[13px] text-teacher-on-surface-variant flex items-center gap-2">
+                      <MaterialIcon name="check_circle" size={18} className="text-success" />
+                      <span>Tất cả {devices.length} máy tính bảng lớp {selectedClass} đều trực tuyến và đủ pin.</span>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {alertDevices.map((d) => {
+                      const lowBattery =
+                        d.batteryLevel !== null && d.batteryLevel !== undefined && d.batteryLevel <= 20;
+                      const offline = d.status !== 'ONLINE';
+                      return (
+                        <div
+                          key={d.id}
+                          className="p-3 rounded border border-teacher-outline-variant bg-teacher-surface-low flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[13px] font-semibold text-teacher-on-surface truncate">
+                              {d.name}
+                            </p>
+                            <p className="text-[12px] text-teacher-on-surface-variant">
+                              {offline ? 'Mất kết nối Wi-Fi' : 'Đang trực tuyến'}
+                              {lowBattery ? ` · Pin yếu (${d.batteryLevel}%)` : ''}
+                            </p>
+                          </div>
+                          <span
+                            className={cn(
+                              'px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0',
+                              offline
+                                ? 'bg-teacher-error-container text-teacher-on-error-container'
+                                : 'bg-warning-container text-on-warning-container',
+                            )}
+                          >
+                            {offline ? 'Ngoại tuyến' : 'Pin yếu'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </section>
+
+            {/* Broadcast Composer & History */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="p-6 rounded-md bg-teacher-surface border border-teacher-outline-variant shadow-xs space-y-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded bg-teacher-primary text-teacher-on-primary flex items-center justify-center">
+                    <Send className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-teacher-on-surface">
+                      Gửi nhắc nhở tới lớp {selectedClass}
+                    </h3>
+                    <p className="text-xs text-teacher-on-surface-variant">
+                      Hiển thị trực tiếp lên màn hình toàn bộ tablet trong lớp
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleSendBroadcast} className="space-y-3">
+                  <textarea
+                    value={broadcastMessage}
+                    onChange={(e) => setBroadcastMessage(e.target.value)}
+                    placeholder="Ví dụ: Còn 5 phút kết thúc bài kiểm tra. Các em chuẩn bị nộp bài..."
+                    rows={4}
+                    required
+                    className="w-full p-3.5 rounded border border-teacher-outline-variant text-xs text-teacher-on-surface focus:outline-none focus:ring-2 focus:ring-teacher-primary/25 focus:border-teacher-primary"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded bg-teacher-primary text-teacher-on-primary text-xs font-semibold hover:bg-teacher-primary-container flex items-center gap-1.5"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Gửi thông báo ngay</span>
+                    </button>
+                  </div>
+                </form>
+
+                <div className="pt-3 border-t border-teacher-outline-variant space-y-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-teacher-on-surface-variant">
+                    Mẫu nhắc nhở nhanh (1 chạm)
+                  </p>
+                  <div className="grid grid-cols-1 gap-2">
+                    {QUICK_BROADCAST_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl}
+                        type="button"
+                        onClick={() => void dispatchBroadcastText(tpl)}
+                        className="px-3 py-2 rounded border border-teacher-outline-variant bg-teacher-surface-low hover:bg-teacher-surface-container text-left text-xs text-teacher-on-surface transition flex items-center justify-between gap-2"
+                      >
+                        <span className="truncate">{tpl}</span>
+                        <span className="text-[11px] font-semibold text-teacher-primary shrink-0">
+                          Gửi ngay
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-6 rounded-md bg-teacher-surface border border-teacher-outline-variant shadow-xs space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-teacher-on-surface flex items-center gap-2">
+                    <MessageSquare className="w-4 h-4 text-teacher-primary" /> Lịch sử nhắc nhở trong phiên
+                  </h3>
+                  <span className="text-xs font-semibold text-teacher-on-surface-variant">
+                    {broadcastHistory.length} thông báo
+                  </span>
+                </div>
+
+                {broadcastHistory.length === 0 ? (
+                  <div className="py-12 text-center border border-dashed border-teacher-outline-variant rounded bg-teacher-surface-low space-y-2">
+                    <MessageSquare className="w-7 h-7 text-teacher-outline mx-auto" />
+                    <p className="text-xs text-teacher-on-surface-variant">
+                      Chưa có thông báo nào được gửi trong tiết học này.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                    {broadcastHistory.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-3 rounded border border-teacher-outline-variant bg-teacher-surface-low flex items-start justify-between gap-3"
+                      >
+                        <p className="text-xs text-teacher-on-surface leading-relaxed">{item.text}</p>
+                        <span className="text-[11px] font-mono text-teacher-on-surface-variant shrink-0">
+                          {item.sentAt}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* VIEW 4: ACCOUNT & SETTINGS (Stitch Teacher Companion) */}
+        {teacherNav === 'account' && (
+          <>
+            <div>
+              <h1 className="font-teacher-display text-[24px] font-semibold text-teacher-on-surface">
+                Tài khoản &amp; Lớp phụ trách
+              </h1>
+              <p className="text-[13px] text-teacher-on-surface-variant">
+                Thiết lập lớp mặc định, hướng dẫn vận hành và chuyển đổi cổng quản trị hệ thống.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <section className="bg-teacher-surface border border-teacher-outline-variant rounded-md p-6 space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-full bg-teacher-secondary-container text-teacher-on-secondary-container flex items-center justify-center font-semibold text-[16px]">
+                    GV
+                  </div>
+                  <div>
+                    <h2 className="text-[16px] font-semibold text-teacher-on-surface">
+                      Giáo viên Bộ môn
+                    </h2>
+                    <p className="text-[12px] text-teacher-on-surface-variant">
+                      Phòng học đang chọn: Lớp {selectedClass} · {onlineDevices.length}/{devices.length} máy trực tuyến
+                    </p>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-teacher-outline-variant space-y-2">
+                  <label className="block text-[12px] font-semibold text-teacher-on-surface">
+                    Chọn lớp mặc định khi mở ứng dụng
+                  </label>
+                  <select
+                    value={selectedClass}
+                    onChange={(e) => {
+                      setSelectedClass(e.target.value);
+                      setDevicePage(1);
+                      showToast(`Đã chuyển sang Lớp ${e.target.value}`);
+                    }}
+                    className="w-full px-3 py-2 rounded border border-teacher-outline-variant bg-teacher-surface text-[13px] text-teacher-on-surface focus:outline-none focus:ring-2 focus:ring-teacher-primary/30"
+                  >
+                    {TEACHER_CLASSROOMS.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label} · {c.subject}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between pt-2 text-[12px]">
+                  <span className="text-teacher-on-surface-variant">Trạng thái Realtime Socket.IO</span>
+                  <span
+                    className={cn(
+                      'px-2 py-0.5 rounded-full font-semibold',
+                      isRealtimeConnected
+                        ? 'bg-success-container text-on-success-container'
+                        : 'bg-warning-container text-on-warning-container',
+                    )}
+                  >
+                    {isRealtimeConnected ? 'Đã kết nối' : 'Đang đồng bộ...'}
+                  </span>
+                </div>
+              </section>
+
+              <section className="bg-teacher-surface border border-teacher-outline-variant rounded-md p-6 space-y-3">
+                <h2 className="font-teacher-display text-[16px] font-medium text-teacher-on-surface">
+                  Trợ giúp &amp; Chuyển cổng
+                </h2>
+                <p className="text-[13px] text-teacher-on-surface-variant">
+                  Truy cập nhanh hướng dẫn 5 bước kiểm soát lớp học hoặc đăng nhập vào Cổng Quản trị viên.
+                </p>
+                <div className="flex flex-col gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={onOpenOnboarding}
+                    className="w-full py-2.5 px-4 rounded border border-teacher-outline-variant bg-teacher-surface-low hover:bg-teacher-surface-container text-teacher-on-surface text-[13px] font-medium flex items-center justify-center gap-2"
+                  >
+                    <MaterialIcon name="menu_book" size={17} className="text-teacher-primary" />
+                    <span>Mở Hướng dẫn 5 Bước sử dụng</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenAdminLogin}
+                    className="w-full py-2.5 px-4 rounded bg-teacher-primary hover:bg-teacher-primary-container text-teacher-on-primary text-[13px] font-semibold flex items-center justify-center gap-2"
+                  >
+                    <MaterialIcon name="admin_panel_settings" size={17} />
+                    <span>Mở Cổng Quản trị viên (Admin Desktop)</span>
+                  </button>
+                </div>
+              </section>
+            </div>
+          </>
+        )}
       </main>
 
       {/* Modal: Select tablets from the school inventory (Max 10 rows per page) */}
