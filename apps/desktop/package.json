@@ -25,6 +25,7 @@
     "appId": "com.manabie.schoolmdm",
     "productName": "School MDM Portal",
     "copyright": "Copyright © 2026 Manabie School MDM",
+    "afterPack": "scripts/after-pack.cjs",
     "directories": {
       "output": "release",
       "buildResources": "assets"
@@ -71,6 +72,9 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "School MDM Portal",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
       "deleteAppDataOnUninstall": false
     },
     "publish": [

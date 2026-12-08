@@ -704,9 +704,11 @@ export function TeacherClassroomView({
         >
           {!isSidebarCollapsed ? (
             <div className="flex items-center gap-2.5 overflow-hidden">
-              <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white font-black text-sm flex items-center justify-center shrink-0 shadow-sm">
-                M
-              </div>
+              <img
+                src="/favicon.ico"
+                alt="School MDM"
+                className="w-8 h-8 rounded-lg object-contain bg-white/95 p-0.5 shrink-0 shadow-sm"
+              />
               <div className="overflow-hidden">
                 <h1 className="text-sm font-bold tracking-tight text-white truncate">
                   School MDM
