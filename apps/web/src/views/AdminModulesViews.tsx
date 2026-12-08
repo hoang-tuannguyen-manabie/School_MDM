@@ -27,6 +27,7 @@ import { cn } from '@school-mdm/ui';
 import { API_BASE_URL } from '../config/api';
 import { AppDeviceIcon } from '../components/AppDeviceIcon';
 import { ClassroomCountdownTimer } from '../components/ClassroomCountdownTimer';
+import { useClassroomRealtime } from '../hooks/useClassroomRealtime';
 import type { ClassroomAppItem, ClassroomDeviceRecord } from './TeacherClassroomView';
 
 const PAGE_SIZE = 10;
@@ -788,9 +789,15 @@ export function AdminSessionsView(): React.ReactElement {
 
   useEffect(() => {
     loadStatus();
-    const t = setInterval(loadStatus, 3000);
+    const t = setInterval(loadStatus, 12000);
     return () => clearInterval(t);
   }, [loadStatus]);
+
+  const { isRealtimeConnected } = useClassroomRealtime<ClassroomDeviceRecord>({
+    onSnapshot: useCallback((liveDevices) => {
+      setDevices(liveDevices);
+    }, []),
+  });
 
   const handleLock = async (locked: boolean) => {
     await fetch(`${API_BASE_URL}/devices/classroom-lock`, {
@@ -949,6 +956,22 @@ export function AdminSessionsView(): React.ReactElement {
             </span>
             <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
               Đang hoạt động: {devices.filter((d) => d.isActive).length}
+            </span>
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-semibold border',
+                isRealtimeConnected
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-700 border-amber-200',
+              )}
+            >
+              <span
+                className={cn(
+                  'w-1.5 h-1.5 rounded-full',
+                  isRealtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500',
+                )}
+              />
+              {isRealtimeConnected ? 'Realtime' : 'Đang đồng bộ...'}
             </span>
           </div>
         </div>

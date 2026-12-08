@@ -38,6 +38,7 @@ import { DatabaseService } from '../database/database.service';
 import { ClassroomDpcAdapter } from '../mdm/adapters/classroom-dpc.adapter';
 import { DeviceSyncService, type SyncedSchoolDeviceRecord } from '../mdm/device-sync.service';
 import { ClassScopeService } from '../rbac/class-scope.service';
+import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { SchoolRepositoryPort } from '../school/school.repository';
 import { AdbControlService } from './adb-control.service';
 
@@ -78,8 +79,10 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
 
   private pingInterval?: NodeJS.Timeout;
   private dbSyncTimer?: NodeJS.Timeout;
+  private realtimeCheckInterval?: NodeJS.Timeout;
   private isScanningLan = false;
   private isSyncingDb = false;
+  private lastBroadcastFingerprint = '';
   private readonly registryCachePath: string;
   private readonly manuallyRemovedMacs = new Set<string>();
 
@@ -91,6 +94,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     private readonly authRepo: AuthRepositoryPort,
     @Optional() private readonly adbControlService?: AdbControlService,
     @Optional() private readonly db?: DatabaseService,
+    @Optional() private readonly realtimeGateway?: RealtimeGateway,
   ) {
     this.registryCachePath = this.resolveRegistryCachePath();
     this.loadDevicesFromDisk();
@@ -334,6 +338,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       }
 
       await this.syncDevicesToDb();
+      this.broadcastClassroomSnapshot('db_startup', true);
     } catch {
       // Ignore startup DB sync failure and stay resilient
     }
@@ -811,6 +816,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       if (dirty) {
         this.saveDevicesToDisk();
       }
+      this.broadcastClassroomSnapshot('lan_scan', false);
     } catch {
       // Ignore transient LAN discovery errors
     } finally {
@@ -852,12 +858,17 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     this.seedKnownClassroomTablets();
+    this.broadcastClassroomSnapshot('startup_init', true);
     void this.syncWithDatabaseOnStartup();
     void this.discoverAndSyncLanTablets();
 
     this.pingInterval = setInterval(() => {
       void this.discoverAndSyncLanTablets();
-    }, 8000);
+    }, 4000);
+
+    this.realtimeCheckInterval = setInterval(() => {
+      this.broadcastClassroomSnapshot('adb_state_change', false);
+    }, 1500);
   }
 
   onModuleDestroy() {
@@ -867,6 +878,50 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     if (this.dbSyncTimer) {
       clearTimeout(this.dbSyncTimer);
     }
+    if (this.realtimeCheckInterval) {
+      clearInterval(this.realtimeCheckInterval);
+    }
+  }
+
+  broadcastClassroomSnapshot(reason = 'sync', force = false): void {
+    if (!this.realtimeGateway) return;
+
+    const devices = this.getClassroomDevices();
+    const summary = {
+      totalDevices: devices.length,
+      connectedCount: devices.filter((d) => d.status === 'ONLINE').length,
+      disconnectedCount: devices.filter((d) => d.status !== 'ONLINE').length,
+      activeCount: devices.filter((d) => d.isActive).length,
+      adbConnectedCount: devices.filter((d) => d.adbConnected).length,
+    };
+
+    const fingerprint = devices
+      .map((d) =>
+        [
+          d.id,
+          d.status,
+          d.adbConnected ? '1' : '0',
+          d.isActive ? '1' : '0',
+          d.isLocked ? '1' : '0',
+          d.batteryLevel ?? '',
+          d.ipAddress ?? '',
+          d.classCode ?? '',
+          d.name ?? '',
+        ].join('|'),
+      )
+      .join(';');
+
+    if (!force && fingerprint === this.lastBroadcastFingerprint) {
+      return;
+    }
+
+    this.lastBroadcastFingerprint = fingerprint;
+    this.realtimeGateway.emitClassroomDevicesSnapshot({
+      devices,
+      summary,
+      reason,
+      updatedAt: new Date().toISOString(),
+    });
   }
 
   preRegisterDevice(input: {
@@ -944,6 +999,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         if (input.name && input.name.trim()) d.name = input.name.trim();
         if (input.classCode) d.classCode = input.classCode;
         this.saveDevicesToDisk();
+        this.broadcastClassroomSnapshot('pre_register', true);
         return d;
       }
     }
@@ -970,6 +1026,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
 
     this.preRegisteredDevices.set(id, record);
     this.saveDevicesToDisk();
+    this.broadcastClassroomSnapshot('pre_register', true);
     return record;
   }
 
@@ -1422,6 +1479,8 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     const isAdbReady = Boolean(probeRes.adbConnected || adbStat?.adbConnected);
     const latency = probeRes.latencyMs ?? (elapsedMs <= 5 ? elapsedMs : 2);
 
+    this.broadcastClassroomSnapshot('reconnect_single', true);
+
     if (!isActuallyConnected) {
       return {
         success: false,
@@ -1505,6 +1564,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     );
 
     this.saveDevicesToDisk();
+    this.broadcastClassroomSnapshot('reconnect_all', true);
 
     const list = this.getClassroomDevices();
     const totalDevices = list.length;
@@ -1568,6 +1628,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
 
     this.preRegisteredDevices.set(id, dev);
     this.saveDevicesToDisk();
+    this.broadcastClassroomSnapshot('device_updated', true);
     return dev;
   }
 
@@ -1581,6 +1642,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     }
     this.preRegisteredDevices.delete(id);
     this.saveDevicesToDisk();
+    this.broadcastClassroomSnapshot('device_deleted', true);
 
     if (this.db?.isAvailable()) {
       void this.db
@@ -1608,6 +1670,7 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       }
     }
     this.saveDevicesToDisk();
+    this.broadcastClassroomSnapshot('batch_assign_class', true);
     return { success: true, count: updated.length, deviceIds: updated };
   }
 
@@ -1749,6 +1812,8 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     if (!synced) {
       throw new NotFoundException('Không thể đồng bộ thiết bị từ heartbeat');
     }
+
+    this.broadcastClassroomSnapshot('heartbeat', false);
 
     return {
       deviceId: synced.id,

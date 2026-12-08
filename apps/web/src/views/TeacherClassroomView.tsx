@@ -37,6 +37,7 @@ import { AppDeviceIcon } from '../components/AppDeviceIcon';
 import { ClassroomCountdownTimer } from '../components/ClassroomCountdownTimer';
 import { ChromeBrowsingManager } from '../components/ChromeBrowsingManager';
 import { DeviceQrPairingModal } from '../components/DeviceQrPairingModal';
+import { useClassroomRealtime } from '../hooks/useClassroomRealtime';
 
 const PAGE_SIZE = 10;
 
@@ -180,9 +181,16 @@ export function TeacherClassroomView({
 
   useEffect(() => {
     fetchClassroomDevices();
-    const timer = setInterval(fetchClassroomDevices, 3000);
+    const timer = setInterval(fetchClassroomDevices, 15000);
     return () => clearInterval(timer);
   }, [fetchClassroomDevices]);
+
+  const { isRealtimeConnected } = useClassroomRealtime<ClassroomDeviceRecord>({
+    classCode: selectedClass,
+    onSnapshot: useCallback((liveDevices) => {
+      setDevices(liveDevices);
+    }, []),
+  });
 
   // Poll applications and kiosk status from server
   const fetchClassroomApps = useCallback(async () => {
@@ -672,6 +680,27 @@ export function TeacherClassroomView({
                   </span>
                   <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold">
                     Đang hoạt động: {activeDevices.length}
+                  </span>
+                  <span
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border',
+                      isRealtimeConnected
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-amber-50 text-amber-700 border-amber-200',
+                    )}
+                    title={
+                      isRealtimeConnected
+                        ? 'WebSocket đang cập nhật tức thì'
+                        : 'Đang kết nối lại WebSocket'
+                    }
+                  >
+                    <span
+                      className={cn(
+                        'w-1.5 h-1.5 rounded-full',
+                        isRealtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500',
+                      )}
+                    />
+                    {isRealtimeConnected ? 'Realtime' : 'Đang đồng bộ...'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">

@@ -1,5 +1,9 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
-import { WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
+import {
+  OnGatewayConnection,
+  WebSocketGateway,
+  WebSocketServer,
+} from '@nestjs/websockets';
 import { randomUUID } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 import {
@@ -19,26 +23,53 @@ export interface RealtimeEmittedEventRecord {
   emittedAt: string;
 }
 
+export interface ClassroomDevicesSnapshotPayload {
+  devices: Array<Record<string, unknown>>;
+  summary: {
+    totalDevices: number;
+    connectedCount: number;
+    disconnectedCount: number;
+    activeCount: number;
+    adbConnectedCount: number;
+  };
+  reason: string;
+  updatedAt: string;
+}
+
 @WebSocketGateway({
   namespace: '/mdm-realtime',
   cors: {
-    origin: process.env.WEB_ORIGIN ?? 'http://localhost:5173',
+    origin: true,
     credentials: true,
   },
 })
 @Injectable()
-export class RealtimeGateway {
+export class RealtimeGateway implements OnGatewayConnection {
   @WebSocketServer()
   server?: Server;
 
   private readonly emittedEvents: RealtimeEmittedEventRecord[] = [];
   private readonly notificationsByUser = new Map<string, NotificationItemDto[]>();
   private readonly socketRoomSubscriptions = new Map<string, Set<string>>();
+  private latestClassroomSnapshot: ClassroomDevicesSnapshotPayload | null = null;
 
   constructor(
     private readonly classScope: ClassScopeService,
     private readonly schoolRepo: SchoolRepositoryPort,
   ) {}
+
+  handleConnection(client: Socket): void {
+    if (this.latestClassroomSnapshot) {
+      client.emit('classroom.devices.snapshot', this.latestClassroomSnapshot);
+    }
+  }
+
+  emitClassroomDevicesSnapshot(snapshot: ClassroomDevicesSnapshotPayload): void {
+    this.latestClassroomSnapshot = snapshot;
+    if (this.server) {
+      this.server.emit('classroom.devices.snapshot', snapshot);
+    }
+  }
 
   /**
    * Authorizes a client socket/user to subscribe to a class-scoped room (`class:<classId>`).

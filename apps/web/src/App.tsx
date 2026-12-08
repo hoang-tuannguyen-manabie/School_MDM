@@ -62,6 +62,7 @@ import {
   AdminMacWifiConfigView,
 } from './views/AdminModulesViews';
 import { API_BASE_URL } from './config/api';
+import { useClassroomRealtime } from './hooks/useClassroomRealtime';
 
 const PAGE_SIZE = 10;
 
@@ -550,9 +551,16 @@ function DevicesAndSessionControlView({
 
   useEffect(() => {
     fetchDevices();
-    const timer = setInterval(fetchDevices, 3000);
+    const timer = setInterval(fetchDevices, 15000);
     return () => clearInterval(timer);
   }, [fetchDevices]);
+
+  const { isRealtimeConnected } = useClassroomRealtime<RealDeviceItem>({
+    classCode: selectedClassFilter,
+    onSnapshot: useCallback((liveDevices) => {
+      setDevices(liveDevices);
+    }, []),
+  });
 
   // Handle register physical device from QR Modal
   const handleDeviceEnrolled = async (deviceData: {
@@ -825,7 +833,30 @@ function DevicesAndSessionControlView({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-lg font-semibold text-slate-900">{title}</h3>
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border',
+                isRealtimeConnected
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-700 border-amber-200',
+              )}
+              title={
+                isRealtimeConnected
+                  ? 'Đang đồng bộ WebSocket thời gian thực'
+                  : 'Đang kết nối lại WebSocket (dự phòng polling 15s)'
+              }
+            >
+              <span
+                className={cn(
+                  'w-1.5 h-1.5 rounded-full',
+                  isRealtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500',
+                )}
+              />
+              {isRealtimeConnected ? 'Realtime' : 'Đang đồng bộ...'}
+            </span>
+          </div>
           <p className="text-sm text-slate-600">
             Quản lý thiết bị kết nối qua Địa chỉ MAC Wi-Fi, đổi tên định danh (nút Edit) và phân phối vào các lớp học (Tối đa 10 dòng/trang).
           </p>
