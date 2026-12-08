@@ -68,6 +68,9 @@ export interface ClassroomDeviceRecord {
   lastSeen: string;
   activeApp?: string;
   isLocked?: boolean;
+  adbConnected?: boolean;
+  isScreenAwake?: boolean | null;
+  isActive?: boolean;
 }
 
 interface TeacherClassroomViewProps {
@@ -535,6 +538,8 @@ export function TeacherClassroomView({
   };
 
   const onlineDevices = devices.filter((d) => d.status === 'ONLINE');
+  const disconnectedDevices = devices.filter((d) => d.status !== 'ONLINE');
+  const activeDevices = devices.filter((d) => d.isActive);
 
   // Filter & paginate apps for concise Kiosk pinning (max 10 rows/items per page)
   const filteredApps = apps.filter((app) => {
@@ -660,7 +665,13 @@ export function TeacherClassroomView({
                   </h2>
                   <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    {onlineDevices.length}/{devices.length} máy trực tuyến qua MAC Wi-Fi
+                    Đang kết nối: {onlineDevices.length}/{devices.length}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs font-bold">
+                    Không kết nối: {disconnectedDevices.length}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold">
+                    Đang hoạt động: {activeDevices.length}
                   </span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
@@ -791,19 +802,35 @@ export function TeacherClassroomView({
                           </td>
 
                           <td className="py-3 px-3.5 whitespace-nowrap">
-                            {isOnline ? (
+                            {device.isActive ? (
                               <div className="space-y-0.5">
                                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300 whitespace-nowrap">
                                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse shrink-0" />
-                                  Đang điều khiển trực tiếp
+                                  Đang hoạt động
                                 </span>
                                 <p className="text-[10px] text-slate-500 pl-1 whitespace-nowrap">{device.lastSeen}</p>
                               </div>
-                            ) : (
+                            ) : isOnline ? (
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-sky-50 text-sky-700 border border-sky-200 whitespace-nowrap">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                                  Đang kết nối (Wi-Fi)
+                                </span>
+                                <p className="text-[10px] text-slate-500 pl-1 whitespace-nowrap">{device.lastSeen}</p>
+                              </div>
+                            ) : device.status === 'PENDING_DETECTION' ? (
                               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap">
                                 <Radio className="w-3 h-3 text-amber-500 animate-pulse shrink-0" />
-                                Chờ tín hiệu Wi-Fi
+                                Chờ bật nguồn
                               </span>
+                            ) : (
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                                  Không kết nối
+                                </span>
+                                <p className="text-[10px] text-slate-400 pl-1 whitespace-nowrap">{device.lastSeen}</p>
+                              </div>
                             )}
                           </td>
 

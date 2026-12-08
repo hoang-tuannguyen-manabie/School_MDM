@@ -936,9 +936,22 @@ export function AdminSessionsView(): React.ReactElement {
 
       {/* Controlled Devices in Active Session */}
       <div className="space-y-2">
-        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-          Máy tính bảng đang chịu điều khiển trong Phiên học ({devices.length} máy)
-        </h4>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+            Máy tính bảng trong Phiên học ({devices.length} máy)
+          </h4>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+            <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+              Đang kết nối: {devices.filter((d) => d.status === 'ONLINE').length}/{devices.length}
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+              Không kết nối: {devices.filter((d) => d.status !== 'ONLINE').length}
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+              Đang hoạt động: {devices.filter((d) => d.isActive).length}
+            </span>
+          </div>
+        </div>
         <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white">
           <table className="w-full min-w-[1050px] text-left border-collapse text-xs">
             <thead>
@@ -969,9 +982,23 @@ export function AdminSessionsView(): React.ReactElement {
                     )}
                   </td>
                   <td className="py-2.5 px-4 whitespace-nowrap">
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px] whitespace-nowrap">
-                      Đang điều khiển qua MAC Wi-Fi
-                    </span>
+                    {d.isActive ? (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px] whitespace-nowrap">
+                        Đang hoạt động
+                      </span>
+                    ) : d.status === 'ONLINE' ? (
+                      <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold text-[11px] whitespace-nowrap">
+                        Đang kết nối (Wi-Fi)
+                      </span>
+                    ) : d.status === 'PENDING_DETECTION' ? (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[11px] whitespace-nowrap">
+                        Chờ bật nguồn
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold text-[11px] whitespace-nowrap">
+                        Không kết nối
+                      </span>
+                    )}
                   </td>
                   <td className="py-2.5 px-4 text-right whitespace-nowrap">
                     <button

@@ -754,31 +754,59 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
 
       // 6. Verify status of remaining registered devices not already updated from ARP discovery
       const discoveredMacSet = new Set(discoveredTablets.map((t) => t.macNorm));
-      for (const [id, dev] of this.preRegisteredDevices.entries()) {
+      const remainingEntries = Array.from(this.preRegisteredDevices.entries()).filter(([, dev]) => {
         const dMac = this.normalizeMacHex(dev.macAddress || dev.androidId || dev.serialNumber);
-        if (dMac && discoveredMacSet.has(dMac)) continue;
+        return !(dMac && discoveredMacSet.has(dMac));
+      });
 
-        // Check if MAC is in ARP under a new IP
-        if (dMac && arpByMac.has(dMac)) {
-          const arpHit = arpByMac.get(dMac)!;
-          dev.ipAddress = arpHit.ip;
-          dev.status = 'ONLINE';
-          dev.lastSeenAt = new Date();
-          this.preRegisteredDevices.set(id, dev);
-          dirty = true;
-          continue;
-        }
+      await Promise.all(
+        remainingEntries.map(async ([id, dev]) => {
+          const dMac = this.normalizeMacHex(dev.macAddress || dev.androidId || dev.serialNumber);
 
-        if (dev.ipAddress) {
-          const alive = await this.pingIpOnce(dev.ipAddress, 500);
-          if (alive) {
-            dev.status = 'ONLINE';
-            dev.lastSeenAt = new Date();
+          // Check if MAC is in ARP under a new IP
+          if (dMac && arpByMac.has(dMac)) {
+            const arpHit = arpByMac.get(dMac)!;
+            const pingOk = await this.pingIpOnce(arpHit.ip, 450);
+            const adbMatch = activeAdbDevices.some(
+              (a) => a.ipAddress === arpHit.ip || a.serial.startsWith(`${arpHit.ip}:`),
+            );
+            dev.ipAddress = arpHit.ip;
+            if (pingOk || adbMatch) {
+              dev.status = 'ONLINE';
+              dev.lastSeenAt = new Date();
+            } else if (dev.status !== 'OFFLINE') {
+              dev.status = 'OFFLINE';
+            }
+            this.preRegisteredDevices.set(id, dev);
+            dirty = true;
+            return;
+          }
+
+          if (dev.ipAddress) {
+            const alive = await this.pingIpOnce(dev.ipAddress, 500);
+            const adbMatch = activeAdbDevices.some(
+              (a) => a.ipAddress === dev.ipAddress || a.serial.startsWith(`${dev.ipAddress}:`),
+            );
+            if (alive || adbMatch) {
+              dev.status = 'ONLINE';
+              dev.lastSeenAt = new Date();
+              this.preRegisteredDevices.set(id, dev);
+              dirty = true;
+            } else if (dev.status !== 'OFFLINE') {
+              dev.status = 'OFFLINE';
+              this.preRegisteredDevices.set(id, dev);
+              dirty = true;
+            }
+            return;
+          }
+
+          if (dev.status !== 'OFFLINE' && !(dev.status === 'PENDING_DETECTION' && !dev.lastSeenAt)) {
+            dev.status = 'OFFLINE';
             this.preRegisteredDevices.set(id, dev);
             dirty = true;
           }
-        }
-      }
+        }),
+      );
 
       if (dirty) {
         this.saveDevicesToDisk();
@@ -1236,29 +1264,35 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    if (!targetIp && targetMacNorm) {
-      // If user probes by a valid 12-hex MAC address while tablet screen is asleep (not in ARP yet),
-      // assign a clean IP on the current classroom subnet so registration succeeds without overwriting existing tablets
-      const lanIp = this.getLanIpAddress();
-      const subnetPrefix = lanIp.startsWith('192.168.')
-        ? lanIp.split('.').slice(0, 3).join('.')
-        : '192.168.20';
-      const usedIps = new Set(
-        Array.from(this.preRegisteredDevices.values())
-          .map((d) => d.ipAddress)
-          .filter(Boolean),
-      );
-      let candidateOctet = 31;
-      while (usedIps.has(`${subnetPrefix}.${candidateOctet}`) && candidateOctet < 250) {
-        candidateOctet++;
-      }
-      targetIp = `${subnetPrefix}.${candidateOctet}`;
+    let pingAlive = false;
+    if (targetIp) {
+      pingAlive = await this.pingIpOnce(targetIp, 600);
     }
 
-    if (!targetIp) {
+    const isAdbReady = Boolean(
+      foundAdbSerial ||
+        (targetIp ? this.adbControlService?.getControlStatus(targetIp)?.adbConnected : false),
+    );
+
+    if (!targetIp || (!pingAlive && !isAdbReady)) {
+      if (targetIp) {
+        for (const d of this.preRegisteredDevices.values()) {
+          const dMac = this.normalizeMacHex(d.macAddress || d.androidId || d.serialNumber);
+          if (
+            (dMac && targetMacNorm && dMac === targetMacNorm) ||
+            (d.ipAddress && d.ipAddress === targetIp)
+          ) {
+            d.status = 'OFFLINE';
+            this.saveDevicesToDisk();
+          }
+        }
+      }
       return {
         connected: false,
-        message: `Chưa tìm thấy thiết bị với mã "${cleanTarget}" trên mạng Wi-Fi hiện tại. Hãy đảm bảo máy tính bảng đã bật Wi-Fi và cùng mạng với máy chủ.`,
+        adbConnected: false,
+        ipAddress: targetIp || undefined,
+        macAddress: targetMac || undefined,
+        message: `Không nhận được tín hiệu phản hồi từ thiết bị "${cleanTarget}" trên mạng Wi-Fi hiện tại. Hãy đảm bảo máy tính bảng đã bật nguồn và kết nối cùng mạng Wi-Fi.`,
       };
     }
 
@@ -1284,7 +1318,6 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const isAdbReady = Boolean(foundAdbSerial || this.adbControlService?.getControlStatus(targetIp)?.adbConnected);
     const displayMac = targetMac || 'Đang đồng bộ MAC';
 
     return {
@@ -1356,6 +1389,9 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     const probeRes = await this.probeDeviceConnection(probeKey);
     const elapsedMs = Math.max(1, Math.min(15, Date.now() - startMs));
 
+    const adbStat = this.adbControlService?.getControlStatus(probeRes.ipAddress || dev?.ipAddress || '__none__');
+    const isActuallyConnected = Boolean(probeRes.connected || adbStat?.adbConnected);
+
     if (dev) {
       if (probeRes.ipAddress) dev.ipAddress = probeRes.ipAddress;
       if (probeRes.macAddress) {
@@ -1363,14 +1399,18 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         dev.androidId = probeRes.macAddress;
         dev.serialNumber = probeRes.macAddress;
       }
-      dev.status = 'ONLINE';
-      dev.lastSeenAt = new Date();
-      const adbStat = this.adbControlService?.getControlStatus(dev.ipAddress);
-      if (adbStat?.batteryLevel) {
-        dev.batteryLevel = adbStat.batteryLevel;
-      }
-      if (adbStat?.adbConnected && adbStat.adbSerial) {
-        await this.adbControlService?.execAdb(['-s', adbStat.adbSerial, 'shell', 'input', 'keyevent', '224'], 1500);
+
+      if (isActuallyConnected) {
+        dev.status = 'ONLINE';
+        dev.lastSeenAt = new Date();
+        if (adbStat?.batteryLevel) {
+          dev.batteryLevel = adbStat.batteryLevel;
+        }
+        if (adbStat?.adbConnected && adbStat.adbSerial) {
+          await this.adbControlService?.execAdb(['-s', adbStat.adbSerial, 'shell', 'input', 'keyevent', '224'], 1500);
+        }
+      } else {
+        dev.status = 'OFFLINE';
       }
       this.preRegisteredDevices.set(dev.id, dev);
       this.saveDevicesToDisk();
@@ -1379,14 +1419,31 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     const finalIp = dev?.ipAddress || probeRes.ipAddress;
     const finalMac = dev?.macAddress || probeRes.macAddress;
     const finalName = dev?.name || probeRes.model || 'Teclast P30';
-    const isAdbReady = Boolean(probeRes.adbConnected);
+    const isAdbReady = Boolean(probeRes.adbConnected || adbStat?.adbConnected);
     const latency = probeRes.latencyMs ?? (elapsedMs <= 5 ? elapsedMs : 2);
+
+    if (!isActuallyConnected) {
+      return {
+        success: false,
+        connected: false,
+        adbConnected: false,
+        adbSerial: null,
+        deviceId: dev?.id,
+        name: finalName,
+        ipAddress: finalIp,
+        macAddress: finalMac,
+        latencyMs: 0,
+        batteryLevel: dev?.batteryLevel,
+        model: dev?.model || 'Teclast P30 (P30_ROW)',
+        message: `⚠️ Không kết nối được: ${finalName} (${finalMac || ''} • ${finalIp || ''}) — Thiết bị đang ngoại tuyến hoặc chưa bật Wi-Fi.`,
+      };
+    }
 
     return {
       success: true,
       connected: true,
       adbConnected: isAdbReady,
-      adbSerial: probeRes.adbSerial ?? null,
+      adbSerial: probeRes.adbSerial ?? adbStat?.adbSerial ?? null,
       deviceId: dev?.id,
       name: finalName,
       ipAddress: finalIp,
@@ -1409,25 +1466,63 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
     }
     await this.discoverAndSyncLanTablets();
 
-    const now = new Date();
-    for (const [id, dev] of this.preRegisteredDevices.entries()) {
-      dev.status = 'ONLINE';
-      dev.lastSeenAt = now;
-      const adbStat = this.adbControlService?.getControlStatus(dev.ipAddress);
-      if (adbStat?.batteryLevel) {
-        dev.batteryLevel = adbStat.batteryLevel;
-      }
-      this.preRegisteredDevices.set(id, dev);
+    const arpEntries = await this.readArpTable();
+    const arpByMac = new Map<string, { ip: string; mac: string; macNorm: string }>();
+    for (const entry of arpEntries) {
+      arpByMac.set(entry.macNorm, entry);
     }
+
+    const adbSnapshot = this.adbControlService?.getControlStatus();
+    const activeAdbDevices = (adbSnapshot?.devices || []).filter((d) => d.status === 'device');
+    const now = new Date();
+
+    await Promise.all(
+      Array.from(this.preRegisteredDevices.entries()).map(async ([id, dev]) => {
+        const dMac = this.normalizeMacHex(dev.macAddress || dev.androidId || dev.serialNumber);
+        if (dMac && arpByMac.has(dMac)) {
+          dev.ipAddress = arpByMac.get(dMac)!.ip;
+        }
+
+        const matchedAdb = dev.ipAddress
+          ? activeAdbDevices.find(
+              (a) => a.ipAddress === dev.ipAddress || a.serial.startsWith(`${dev.ipAddress}:`),
+            )
+          : undefined;
+        const isAdbReady = Boolean(matchedAdb);
+        const isPingAlive = dev.ipAddress ? await this.pingIpOnce(dev.ipAddress, 500) : false;
+
+        if (isAdbReady || isPingAlive) {
+          dev.status = 'ONLINE';
+          dev.lastSeenAt = now;
+          if (matchedAdb?.batteryLevel) {
+            dev.batteryLevel = matchedAdb.batteryLevel;
+          }
+        } else {
+          dev.status = 'OFFLINE';
+        }
+        this.preRegisteredDevices.set(id, dev);
+      }),
+    );
+
     this.saveDevicesToDisk();
 
     const list = this.getClassroomDevices();
+    const totalDevices = list.length;
+    const connectedCount = list.filter((d) => d.status === 'ONLINE').length;
+    const disconnectedCount = list.filter((d) => d.status !== 'ONLINE').length;
+    const activeCount = list.filter((d) => d.isActive).length;
+    const adbConnectedCount = list.filter((d) => d.adbConnected).length;
+
     return {
       success: true,
-      reconnectedCount: list.length,
-      adbConnectedCount: this.adbControlService?.getControlStatus()?.connectedCount ?? 0,
+      totalDevices,
+      connectedCount,
+      disconnectedCount,
+      activeCount,
+      adbConnectedCount,
+      reconnectedCount: connectedCount,
       devices: list,
-      message: `✓ Đã Reconnect & kiểm tra tín hiệu thành công cho toàn bộ ${list.length} máy tính bảng qua MAC Wi-Fi!`,
+      message: `Đã quét ${totalDevices} thiết bị: ${connectedCount} đang kết nối • ${disconnectedCount} không kết nối • ${activeCount} máy đang hoạt động.`,
     };
   }
 
@@ -1517,16 +1612,20 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
   }
 
   getClassroomDevices(classCode?: string) {
-    const now = new Date();
     let list = Array.from(this.preRegisteredDevices.values());
     if (classCode) {
       list = list.filter((d) => d.classCode === classCode);
     }
 
     return list.map((d) => {
-      const computedStatus = d.status === 'PENDING_DETECTION' ? 'PENDING_DETECTION' : 'ONLINE';
-      const effectiveLastSeen = d.lastSeenAt ?? now;
-      const adbStatus = this.adbControlService?.getControlStatus(d.ipAddress);
+      const adbStatus = this.adbControlService?.getControlStatus(d.ipAddress || '__none__');
+      const isOnline = d.status === 'ONLINE';
+      const isActive = Boolean(
+        isOnline &&
+          adbStatus?.adbConnected &&
+          !adbStatus?.isClassroomLocked &&
+          adbStatus?.isScreenAwake !== false,
+      );
       return {
         id: d.id,
         androidId: d.androidId || d.serialNumber || d.imei,
@@ -1536,16 +1635,18 @@ export class DevicesService implements OnModuleInit, OnModuleDestroy {
         macAddress: d.macAddress,
         name: d.name,
         classCode: d.classCode,
-        status: computedStatus,
+        status: d.status,
         adbConnected: adbStatus?.adbConnected ?? false,
         adbSerial: adbStatus?.adbSerial ?? null,
         activeApp: adbStatus?.foregroundPackage ?? undefined,
         isLocked: adbStatus?.isClassroomLocked ?? false,
+        isScreenAwake: adbStatus?.isScreenAwake ?? null,
+        isActive,
         batteryLevel: adbStatus?.batteryLevel ?? d.batteryLevel ?? null,
         model: d.model ?? 'Đang nhận diện...',
         manufacturer: d.manufacturer ?? 'Android Tablet',
-        lastSeenAt: effectiveLastSeen.toISOString(),
-        lastSeen: effectiveLastSeen.toLocaleTimeString('vi-VN'),
+        lastSeenAt: d.lastSeenAt ? d.lastSeenAt.toISOString() : null,
+        lastSeen: d.lastSeenAt ? d.lastSeenAt.toLocaleTimeString('vi-VN') : 'Chưa phản hồi',
       };
     });
   }

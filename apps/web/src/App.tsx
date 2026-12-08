@@ -102,6 +102,9 @@ interface RealDeviceItem {
   manufacturer: string;
   lastSeenAt: string | null;
   lastSeen: string;
+  adbConnected?: boolean;
+  isScreenAwake?: boolean | null;
+  isActive?: boolean;
 }
 
 function OverviewView({
@@ -496,6 +499,12 @@ function DevicesAndSessionControlView({
     actionName: string;
     status: CommandStatus;
     detail: string;
+    reconnectStats?: {
+      totalDevices: number;
+      connectedCount: number;
+      disconnectedCount: number;
+      activeCount: number;
+    };
   } | null>(null);
 
   // Real device QR & Wi-Fi enrollment modal (Admin only)
@@ -604,12 +613,15 @@ function DevicesAndSessionControlView({
       });
       const json = await res.json();
       await fetchDevices();
+      const isOk = Boolean(json.data?.connected);
       setLastCommandResult({
         actionName: `Reconnect & Test Kết nối: ${device.name}`,
-        status: COMMAND_STATUSES.ACKNOWLEDGED,
+        status: isOk ? COMMAND_STATUSES.SUCCESS : COMMAND_STATUSES.FAILED,
         detail:
           json.data?.message ||
-          `Đã kết nối lại thành công với ${device.name} (${device.macAddress || ''} • ${device.ipAddress || ''}).`,
+          (isOk
+            ? `Đã kết nối lại thành công với ${device.name} (${device.macAddress || ''} • ${device.ipAddress || ''}).`
+            : `Không tìm thấy tín hiệu Wi-Fi từ ${device.name}.`),
       });
     } catch {
       setLastCommandResult({
@@ -630,12 +642,25 @@ function DevicesAndSessionControlView({
       });
       const json = await res.json();
       await fetchDevices();
+      const data = json.data || {};
+      const totalDevices = Number(data.totalDevices ?? devices.length ?? 0);
+      const connectedCount = Number(data.connectedCount ?? 0);
+      const disconnectedCount = Number(
+        data.disconnectedCount ?? Math.max(0, totalDevices - connectedCount),
+      );
+      const activeCount = Number(data.activeCount ?? 0);
       setLastCommandResult({
         actionName: 'Reconnect & Quét lại Toàn bộ Thiết bị Lớp học',
-        status: COMMAND_STATUSES.ACKNOWLEDGED,
+        status: connectedCount > 0 ? COMMAND_STATUSES.SUCCESS : COMMAND_STATUSES.FAILED,
         detail:
-          json.data?.message ||
-          'Đã làm mới kết nối MAC Wi-Fi & ADB cho toàn bộ máy tính bảng trong lớp học.',
+          data.message ||
+          `Đã quét ${totalDevices} thiết bị: ${connectedCount} đang kết nối • ${disconnectedCount} không kết nối • ${activeCount} máy đang hoạt động.`,
+        reconnectStats: {
+          totalDevices,
+          connectedCount,
+          disconnectedCount,
+          activeCount,
+        },
       });
     } catch {
       setLastCommandResult({
@@ -792,6 +817,9 @@ function DevicesAndSessionControlView({
     (safePage - 1) * PAGE_SIZE,
     safePage * PAGE_SIZE,
   );
+  const connectedDeviceCount = devices.filter((d) => d.status === 'ONLINE').length;
+  const disconnectedDeviceCount = devices.filter((d) => d.status !== 'ONLINE').length;
+  const activeDeviceCount = devices.filter((d) => d.isActive).length;
 
   return (
     <div className="space-y-6">
@@ -879,28 +907,53 @@ function DevicesAndSessionControlView({
       </div>
 
       {lastCommandResult && (
-        <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-between shadow-sm">
-          <div>
-            <p className="text-xs font-semibold text-sky-900">{lastCommandResult.actionName}</p>
-            <p className="text-xs text-sky-700 mt-0.5">{lastCommandResult.detail}</p>
+        <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 space-y-3 shadow-sm">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-sky-900">{lastCommandResult.actionName}</p>
+              <p className="text-xs text-sky-700 mt-0.5">{lastCommandResult.detail}</p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span
+                className={cn(
+                  'px-2.5 py-1 rounded-full text-xs font-semibold',
+                  getCommandStatusBadgeTone(lastCommandResult.status).className,
+                )}
+              >
+                {getCommandStatusBadgeTone(lastCommandResult.status).label}
+              </span>
+              <button
+                onClick={() => setLastCommandResult(null)}
+                aria-label="Đóng thông báo"
+                className="text-sky-600 hover:text-sky-900 p-1 rounded-lg hover:bg-sky-200/50 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <span
-              className={cn(
-                'px-2.5 py-1 rounded-full text-xs font-semibold',
-                getCommandStatusBadgeTone(lastCommandResult.status).className,
-              )}
-            >
-              {getCommandStatusBadgeTone(lastCommandResult.status).label}
-            </span>
-            <button
-              onClick={() => setLastCommandResult(null)}
-              aria-label="Đóng thông báo"
-              className="text-sky-600 hover:text-sky-900 p-1 rounded-lg hover:bg-sky-200/50 transition"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+
+          {lastCommandResult.reconnectStats && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+              <div className="px-3.5 py-2.5 rounded-xl bg-white border border-emerald-200 flex items-center justify-between">
+                <span className="text-xs font-semibold text-emerald-800">Đang kết nối</span>
+                <span className="text-sm font-bold tabular-nums text-emerald-700">
+                  {lastCommandResult.reconnectStats.connectedCount}/{lastCommandResult.reconnectStats.totalDevices}
+                </span>
+              </div>
+              <div className="px-3.5 py-2.5 rounded-xl bg-white border border-rose-200 flex items-center justify-between">
+                <span className="text-xs font-semibold text-rose-800">Không kết nối</span>
+                <span className="text-sm font-bold tabular-nums text-rose-700">
+                  {lastCommandResult.reconnectStats.disconnectedCount}
+                </span>
+              </div>
+              <div className="px-3.5 py-2.5 rounded-xl bg-white border border-indigo-200 flex items-center justify-between">
+                <span className="text-xs font-semibold text-indigo-800">Máy đang hoạt động</span>
+                <span className="text-sm font-bold tabular-nums text-indigo-700">
+                  {lastCommandResult.reconnectStats.activeCount}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -987,6 +1040,26 @@ function DevicesAndSessionControlView({
         </div>
       )}
 
+      {/* Real-time Device Status Summary Bar */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 shadow-2xs flex items-center justify-between">
+          <span className="text-xs font-medium text-slate-600">Tổng thiết bị</span>
+          <span className="text-sm font-bold tabular-nums text-slate-900">{devices.length}</span>
+        </div>
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 shadow-2xs flex items-center justify-between">
+          <span className="text-xs font-semibold text-emerald-800">Đang kết nối</span>
+          <span className="text-sm font-bold tabular-nums text-emerald-700">{connectedDeviceCount}</span>
+        </div>
+        <div className="px-4 py-2.5 rounded-xl bg-rose-50/70 border border-rose-200 shadow-2xs flex items-center justify-between">
+          <span className="text-xs font-semibold text-rose-800">Không kết nối</span>
+          <span className="text-sm font-bold tabular-nums text-rose-700">{disconnectedDeviceCount}</span>
+        </div>
+        <div className="px-4 py-2.5 rounded-xl bg-indigo-50/70 border border-indigo-200 shadow-2xs flex items-center justify-between">
+          <span className="text-xs font-semibold text-indigo-800">Đang hoạt động</span>
+          <span className="text-sm font-bold tabular-nums text-indigo-700">{activeDeviceCount}</span>
+        </div>
+      </div>
+
       {/* Real Devices Table (Max 10 rows per page) */}
       <div className="space-y-3">
         <div className="overflow-x-auto border border-slate-200 rounded-xl bg-white shadow-xs">
@@ -1045,10 +1118,15 @@ function DevicesAndSessionControlView({
                         )}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        {isOnline ? (
+                        {d.isActive ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                            Đang điều khiển (MAC Wi-Fi)
+                            Đang hoạt động (ADB &amp; Wi-Fi)
+                          </span>
+                        ) : isOnline ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-sky-50 text-sky-700 border border-sky-200 whitespace-nowrap">
+                            <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                            Đang kết nối (Wi-Fi)
                           </span>
                         ) : isPending ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap">
@@ -1056,8 +1134,9 @@ function DevicesAndSessionControlView({
                             Chờ bật nguồn
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600 border border-slate-200 whitespace-nowrap">
-                            Ngoại tuyến
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap">
+                            <span className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                            Không kết nối
                           </span>
                         )}
                       </td>
